@@ -177,6 +177,8 @@ Acrobat-style permission restrictions (File → Protect document…). It does
 
 ## Setup (Windows, PowerShell)
 
+Release builds use Python 3.13.17 from [python.org](https://www.python.org/downloads/).
+
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -206,7 +208,8 @@ python -m pdfapp
 ## Package (standalone Windows build)
 
 The one-command path — runs the CI gates (ruff + pytest), packages the bundle,
-then smoke-tests the packaged `.exe` (render, print pipeline, bundled OCR):
+then smoke-tests the packaged `.exe` (render, print pipeline, digital signing,
+bundled OCR):
 
 ```powershell
 .\scripts\build.ps1              # gates + package + smoke -> dist\pdf-editor\ (+ .zip)
@@ -371,7 +374,8 @@ Apache-2.0), and **Jinja2** (BSD-3-Clause), plus — for OCR — **pytesseract**
 (Apache-2.0) and **Pillow** (MIT-CMU), which drive the external **Tesseract OCR**
 engine (Apache-2.0) shipped as a bundled asset in packaged builds. Digital
 signing brings **pyHanko** (MIT) and **cryptography** (Apache-2.0 OR
-BSD-3-Clause) with their dependency stack. Full third-party attribution and
+BSD-3-Clause) with their dependency stack, which includes **aiohttp**
+(Apache-2.0 AND MIT). Full third-party attribution and
 licences are in [NOTICE](NOTICE).
 
 This is a desktop application, not a network service, so the AGPL's section 13

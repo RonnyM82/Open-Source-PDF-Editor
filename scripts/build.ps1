@@ -10,8 +10,8 @@
 #   -InnoSetupPath <path>   passed through to build_installer.ps1
 #
 # The smokes exercise the PACKAGED exe (what unit tests cannot reach): the render
-# + print pipeline, the bundled Tesseract runtime, and a TESSDATA_PREFIX hijack
-# probe proving a user-global value cannot displace the bundled model data.
+# + print pipeline, digital signing, the bundled Tesseract runtime, and a
+# TESSDATA_PREFIX hijack probe proving a user-global value cannot displace the bundled model data.
 # tesseract exits 0 even when it produced nothing, so the OCR smokes assert real
 # recognised words came back rather than trusting an exit code.
 param(
@@ -121,6 +121,16 @@ if (-not $SkipSmoke) {
             Remove-Item Env:\PDF_EDITOR_OCR_SMOKE, Env:\TESSDATA_PREFIX -ErrorAction SilentlyContinue
         }
         if ($rc -ne 0) { Fail "hijack probe failed - a global TESSDATA_PREFIX broke the bundled OCR." }
+
+        # Signs a temporary copy with a throwaway certificate and verifies it.
+        # The signing packages are pure-Python + cryptography's native module,
+        # so a bundling fault shows up only here, not in the unit tests.
+        Step "Smoke: digital signing"
+        $env:PDF_EDITOR_SIGN_SMOKE = $sample
+        try { $rc = Invoke-Smoke $exe "signing" } finally {
+            Remove-Item Env:\PDF_EDITOR_SIGN_SMOKE -ErrorAction SilentlyContinue
+        }
+        if ($rc -ne 0) { Fail "signing smoke failed (exit $rc)." }
 
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }

@@ -96,3 +96,32 @@ def test_ocr_smoke_fails_loudly_without_tesseract(monkeypatch, tmp_path, ocr_pdf
     monkeypatch.setattr(ocr, "tesseract_command", lambda: r"Z:\nowhere\tesseract.exe")
     assert app_module._run_ocr_smoke(str(ocr_pdf.path)) == 1
     assert out.read_text(encoding="utf-8").startswith("OCR FAIL")
+
+
+# --- Signing smoke branch ----------------------------------------------------
+
+
+def test_sign_smoke_succeeds_and_writes_result(monkeypatch, tmp_path, text_pdf):
+    out = tmp_path / "smoke_result.txt"
+    monkeypatch.setenv("PDF_EDITOR_SMOKE_OUT", str(out))
+    before = text_pdf.read_bytes()
+    assert app_module._run_sign_smoke(str(text_pdf)) == 0
+    assert out.read_text(encoding="utf-8").startswith("SIGN OK")
+    assert text_pdf.read_bytes() == before
+
+
+def test_sign_smoke_fails_when_the_signature_does_not_verify(monkeypatch, tmp_path, text_pdf):
+    """Writing a file is not enough: a signature that fails its check must fail."""
+    from pdfcore import signing
+
+    out = tmp_path / "smoke_result.txt"
+    monkeypatch.setenv("PDF_EDITOR_SMOKE_OUT", str(out))
+    real = signing.verify_pdf_signatures
+    # A byte flipped inside the signed range is what a real tamper looks like.
+    monkeypatch.setattr(
+        signing,
+        "verify_pdf_signatures",
+        lambda data: real(data[:20] + bytes([data[20] ^ 1]) + data[21:]),
+    )
+    assert app_module._run_sign_smoke(str(text_pdf)) == 1
+    assert out.read_text(encoding="utf-8").startswith("SIGN FAIL")

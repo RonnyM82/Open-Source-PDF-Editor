@@ -85,17 +85,19 @@ This product bundles the following third-party components:
     generates the optional self-signed signing certificates. Binds OpenSSL
     (Apache-2.0) via cffi (MIT) and pycparser (BSD-3-Clause).
 
-- requests  (https://requests.readthedocs.io/)
-    License: Apache-2.0
-    HTTP client required by pyHanko (transitive dependency; used for
-    optional online validation/timestamping, which this app does not do).
-    Brings certifi (MPL-2.0), urllib3 (MIT), charset-normalizer (MIT) and
-    idna (BSD-3-Clause).
+- aiohttp  (https://github.com/aio-libs/aiohttp)
+    License: Apache-2.0 AND MIT
+    HTTP client required by pyHanko and pyhanko-certvalidator (transitive
+    dependency; used for optional online validation/timestamping, which
+    this app does not do). Bundles the llhttp parser (MIT). Brings
+    aiohappyeyeballs (PSF-2.0), aiosignal (Apache-2.0), attrs (MIT),
+    frozenlist (Apache-2.0), multidict (Apache-2.0), propcache
+    (Apache-2.0), yarl (Apache-2.0) and idna (BSD-3-Clause).
 
-- PyYAML  (https://pyyaml.org/)
-    License: MIT
-    YAML parsing required by pyHanko's configuration layer (transitive
-    dependency; unused at runtime by this app).
+- certifi  (https://github.com/certifi/python-certifi)
+    License: MPL-2.0
+    Root certificate list required by pyhanko-certvalidator (transitive
+    dependency).
 
 - lxml  (https://lxml.de/)
     License: BSD-3-Clause

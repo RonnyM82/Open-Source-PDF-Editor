@@ -1,7 +1,9 @@
 # Form filling
 
-Status: **APPROVED. F1 is done** and released as version 0.12.1 (2026-12-26). Nothing else
-has been built. Scott's three decisions are in section 8. The next step is F2.
+Status: **APPROVED. F1 is done** and released as version 0.12.1 (2026-12-26). **F2 is
+built** as version 0.12.3 but is not published. It is waiting for Scott to try the packaged
+app, including signing with his real certificate. No form filling has been built. Scott's
+three decisions are in section 8. The next step after F2 is F3.
 
 This plan covers filling in the fields of an existing PDF form: text boxes, tick
 boxes, radio buttons, drop-downs and the totals a form works out for itself. It
@@ -280,11 +282,53 @@ PyMuPDF 1.28.2, which fixes none of the faults in this plan, so PyMuPDF can stay
 at 1.28.0 until F3.
 
 The next release should also be built on Python 3.13.17, because the installed
-3.13.3 is well behind on security fixes. Nothing has been tested on 3.13.17 yet.
+3.13.3 is well behind on security fixes. "What F2 did" below has the result.
 
 Three updates should wait. PySide6 6.12.1 passes the tests but offers this app
 nothing yet. Ruff 0.17.8 would fail the format check on an existing document.
 Tesseract 5.5.6 needs changes to the packaging script, so it is a separate job.
+
+### What F2 did
+
+All the updates in the table above are in, and the app is built on Python
+3.13.17. PyMuPDF stays at 1.28.0. The work was done on 2026-12-26.
+
+| Setup | Passed | Skipped | Failed |
+|---|---|---|---|
+| Before (Python 3.13.3, old versions) | 1408 | 4 | 1 |
+| After (Python 3.13.17, new versions) | 1408 | 4 | 1 |
+| After, with two new signing tests | 1410 | 4 | 1 |
+
+The one failure is the known one each time. The "after" runs split the suite into
+parts that ran at the same time, and the totals show that every test ran.
+
+The packaged app passes its existing checks. It also passes a new one that signs
+a copy with a generated certificate and then verifies the signature.
+`scripts/build.ps1` now runs that check on every build, because nothing tested
+signing in the packaged app before.
+
+These points came up along the way:
+
+- **pyHanko no longer uses requests, urllib3, charset-normalizer or PyYAML.** It
+  uses aiohttp and that package's own dependencies instead. The planned urllib3
+  2.8.1 is therefore not installed, because nothing needs it. NOTICE has been
+  changed to match.
+- **Python 3.13.17 was not installed in the normal way.** The python.org
+  installer is expected to replace the 3.13.3 already on this computer, and the
+  old environment depends on that one. This was not tried. The signed python.org
+  packages were unpacked instead, into
+  `%LOCALAPPDATA%\Programs\Python\Python3.13.17`. Windows does not know about
+  that copy, so `python` and `py` still start 3.13.3.
+- The old environment is kept as `.venv-3.13.3`. It can be deleted once 0.12.3 is
+  published.
+- `scripts/build.ps1` stops at the known test failure on this computer. The lint
+  and test scripts were run separately first, and the build was then run with
+  `-SkipTests`.
+- The new versions add about 1 MB to the installer.
+
+Not checked yet: signing with the real certificate, resizing and docking the
+window, printing to a real printer, and the dropdown buttons. Scott will try
+these in the packaged app before 0.12.3 is published.
 
 ### PyMuPDF 2.x
 
@@ -314,7 +358,7 @@ Each milestone is a separate change with its own tests, committed when green.
 | Code | What gets done | Finished when |
 |---|---|---|
 | F1 (done 2026-12-26) | Fix Extract, Split and Reorder. | Tests save and reopen a generated form after each command, and every field is still there, both in the output and in the open document. |
-| F2 | Install the low-risk updates and Python 3.13.17. | The full suite matches the current result, the packaged app passes its checks, and signing works with the real certificate. |
+| F2 (built 2026-12-26, waiting for Scott's check) | Install the low-risk updates and Python 3.13.17. | The full suite matches the current result, the packaged app passes its checks, and signing works with the real certificate. |
 | F3 | Compare PyMuPDF 2.2 and 2.3, then upgrade to the better one. | Macrons draw correctly, deleted text is really gone, stretched images keep their shape, the full suite passes and the packaged size is recorded. |
 | F4 | Build the form engine, `forms.py`. | Every field type fills, clears, saves and reopens correctly. All 21 loan form totals are right, including with drop-downs left unchosen. |
 | F5 | Check files filled by the engine in Acrobat Reader and a browser. | Values, totals, dates and macrons look right in both. Any differences are recorded here before the screen work starts. |

@@ -18,8 +18,13 @@ later packaging checkpoints):
                                  tesseract; success requires REAL recognised
                                  words — tesseract can exit 0 having produced
                                  nothing, so exit codes alone prove nothing.
+    PDF_EDITOR_SIGN_SMOKE=<pdf>  sign a copy with a throwaway generated
+                                 certificate and an image stamp, then verify
+                                 the signature from the written file. Proves
+                                 pyHanko, cryptography and Pillow all survived
+                                 freezing. Everything it writes is temporary.
 The exit code is 0 on success, 1 on failure. Set one smoke mode per run
-(PDF_EDITOR_SMOKE wins if both are set).
+(the first one listed above wins if several are set).
 """
 
 from __future__ import annotations
@@ -100,6 +105,46 @@ def _run_ocr_smoke(pdf_path: str) -> int:
     return 0 if result.startswith("OCR OK") else 1
 
 
+def _run_sign_smoke(pdf_path: str) -> int:
+    """Prove that digital signing works end to end in this build.
+
+    Runs the real path: generate a certificate, load it back with its password,
+    sign with an image stamp, then verify the bytes READ BACK FROM DISK. A
+    generated certificate chains to nothing, so ``trusted`` is not asserted.
+    """
+    import tempfile
+
+    from pdfcore import signing
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="pdf-editor-sign-smoke-") as tmp:
+            password = "sign-smoke"
+            p12 = signing.generate_self_signed_p12(
+                Path(tmp) / "smoke.p12", "PDF Editor Sign Smoke", password
+            )
+            signer = signing.load_pkcs12_signer(p12, password)
+            signed = Path(tmp) / "signed.pdf"
+            with PdfDocument.open(Path(pdf_path)) as doc:
+                doc.save_signed(
+                    signed,
+                    signer,
+                    rect=(36.0, 36.0, 136.0, 136.0),
+                    image_path=resource_path("assets/icon.png"),
+                )
+            checks = signing.verify_pdf_signatures(signed.read_bytes())
+        if len(checks) == 1 and checks[0].intact and checks[0].valid:
+            result = f"SIGN OK: signed and verified as {checks[0].signer_name}"
+        else:
+            result = f"SIGN FAIL: {checks}"
+    except Exception as exc:  # noqa: BLE001 - report any failure to the result file
+        result = f"SIGN FAIL: {exc}"
+    out = os.environ.get("PDF_EDITOR_SMOKE_OUT")
+    if out:
+        Path(out).write_text(result, encoding="utf-8")
+    print(result, flush=True)
+    return 0 if result.startswith("SIGN OK") else 1
+
+
 def _apply_theme_and_icon(app: QApplication, mode: str = theme.DARK) -> None:
     """Central theme + app icon. The frozen-build smoke fails loudly here if
     qt-material's data files are missing (apply_theme raises)."""
@@ -138,6 +183,12 @@ def main(argv: list[str] | None = None) -> int:
         _apply_theme_and_icon(app)
         MainWindow()  # widget construction must also work in this mode
         return _run_ocr_smoke(ocr_smoke_path)
+
+    sign_smoke_path = os.environ.get("PDF_EDITOR_SIGN_SMOKE")
+    if sign_smoke_path:
+        _apply_theme_and_icon(app)
+        MainWindow()  # widget construction must also work in this mode
+        return _run_sign_smoke(sign_smoke_path)
 
     # Files passed on the command line (ignore Qt/option-style args). Opening a
     # PDF from Explorer / "Open with" launches us as `pdf-editor.exe "<file>"`;
