@@ -24,7 +24,7 @@ filling permission, not on its editing permission.
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QTextCursor
+from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPen, QTextCursor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -49,6 +49,7 @@ NO_SIGNING_NOTE = (
     "is needed first. Use File > Unlock document."
 )
 OVERFLOW_NOTE = "This entry is longer than its box, so part of it can't be seen or printed."
+_UNDO_KEYS = tuple(QKeySequence(keys)[0] for keys in ("Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z"))
 _ALIGN = {
     "left": Qt.AlignmentFlag.AlignLeft,
     "center": Qt.AlignmentFlag.AlignHCenter,
@@ -519,6 +520,13 @@ class FormFiller(QObject):
             if event.type() == QEvent.Type.Resize:
                 QTimer.singleShot(0, self._place)
             return False
+        if event.type() == QEvent.Type.ShortcutOverride and self._is_undo_key(event):
+            # A text box claims these keys even with nothing typed to undo. A box
+            # is nearly always open here, so the document would never get them.
+            if self.editor is not None and not self.has_unsaved_entry:
+                event.ignore()
+                return True
+            return False
         if event.type() != QEvent.Type.KeyPress or self.editor is None:
             return False
         key = event.key()
@@ -547,6 +555,10 @@ class FormFiller(QObject):
                 self.close()
             return True
         return False
+
+    @staticmethod
+    def _is_undo_key(event) -> bool:
+        return event.keyCombination() in _UNDO_KEYS
 
     # --- drawing -----------------------------------------------------------------
     def say(self, message: str, item: FormField) -> None:

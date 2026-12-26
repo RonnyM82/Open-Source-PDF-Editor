@@ -454,3 +454,49 @@ def test_printing_shows_entries_and_hides_do_not_print_boxes(qapp, tmp_path):
 def test_the_notice_when_a_form_opens(open_view, multipage_pdf):
     assert "shaded box" in open_view().forms.notice()
     assert open_view(multipage_pdf).forms.notice() == ""
+
+
+# --- undo and redo from the keyboard with a box open ----------------------------
+@pytest.fixture
+def typing(qapp, tmp_path):
+    """A shown window with "Kiri" typed in the first box and the next one open."""
+    from pdfapp.main_window import MainWindow
+
+    b = FormBuilder(pages=1)
+    b.field(0, (100, 60, 300, 80), "name")
+    b.field(0, (100, 100, 300, 120), "town")
+    b.field(0, (100, 140, 300, 200), "notes", ff=MULTILINE)
+    window = MainWindow()
+    window.open_path(b.save(tmp_path / "form.pdf"))
+    window.show()
+    window.activateWindow()
+    qapp.processEvents()
+    view = window.active_view
+    view.forms.step(1)
+    QTest.keyClicks(view.forms.editor, "Kiri")
+    QTest.keyClick(view.forms.editor, Qt.Key.Key_Tab)
+    assert view.document.form_fields(0)[0].value == "Kiri" and view.undo_stack.count() == 1
+    yield view
+    view.undo_stack.setClean()
+    window.close()
+
+
+@pytest.mark.parametrize("extra_tabs", [0, 1])
+def test_undo_and_redo_keys_reach_the_document(typing, extra_tabs):
+    view, control = typing, Qt.KeyboardModifier.ControlModifier
+    for _ in range(extra_tabs):  # the tall box behaves the same
+        QTest.keyClick(view.forms.editor, Qt.Key.Key_Tab)
+    QTest.keyClick(view.forms.editor, Qt.Key.Key_Z, control)
+    assert view.document.form_fields(0)[0].value == ""
+    QTest.keyClick(view._canvas, Qt.Key.Key_Y, control)
+    assert view.document.form_fields(0)[0].value == "Kiri"
+
+
+def test_undo_key_takes_back_typing_first(typing):
+    view, control = typing, Qt.KeyboardModifier.ControlModifier
+    QTest.keyClicks(view.forms.editor, "Bluff")
+    QTest.keyClick(view.forms.editor, Qt.Key.Key_Z, control)
+    assert view.forms.editor.text() == ""
+    assert view.document.form_fields(0)[0].value == "Kiri", "only the typing went"
+    QTest.keyClick(view.forms.editor, Qt.Key.Key_Z, control)
+    assert view.document.form_fields(0)[0].value == ""
