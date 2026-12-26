@@ -30,6 +30,20 @@ def qapp():
     yield app
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _keep_icon_fonts_out_of_windows():
+    """QtAwesome installs its fonts into %LOCALAPPDATA% for the whole Windows
+    session. With that folder redirected per test, every run left another 12
+    fonts loaded until sign-out, and hundreds of them slow every program's start.
+    The packaged app reads the bundled files, so the tests do the same."""
+    from qtawesome.iconic_font import IconicFont
+
+    original = IconicFont._install_fonts
+    IconicFont._install_fonts = lambda _self, folder, system_wide=False: folder
+    yield
+    IconicFont._install_fonts = original
+
+
 @pytest.fixture(autouse=True)
 def _isolate_app_data(tmp_path, monkeypatch):
     """Redirect the app's own data dir (recent files, etc.) to tmp_path.
