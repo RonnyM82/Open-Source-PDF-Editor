@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 import pymupdf
-from PIL import Image
+from PIL import Image, ImageFilter
 
 Box = tuple[float, float, float, float]
 
@@ -163,22 +163,41 @@ def ink_box(image: np.ndarray) -> tuple[int, int, int, int]:
     return int(columns[0]), int(rows[0]), int(columns[-1]) + 1, int(rows[-1]) + 1
 
 
-def likeness(a: np.ndarray, b: np.ndarray, width: int = 700) -> float:
-    """How alike two pages look once each is cropped to its ink: 1 = the same.
+def marks_apart(seen: np.ndarray, wanted: np.ndarray, width: int = 1000) -> tuple[int, int]:
+    """Marks of ``wanted`` that ``seen`` lacks, and marks it has too many of.
 
-    Correlation of the darkness, softened a little, so a print that was scaled
-    to the paper still scores near 1 and a different or turned page does not.
+    Each page is cropped to its ink first, so a print scaled to the paper still
+    matches. A mark counts as there when something dark is within 3 of 1000
+    pixels of it: that forgives thin lines falling between pixels, but not a
+    missing word. (0, 0) means the same page.
     """
 
-    def normal(image: np.ndarray, size: tuple[int, int] | None) -> np.ndarray:
+    def small(image: np.ndarray, size: tuple[int, int] | None) -> Image.Image:
         x0, y0, x1, y1 = ink_box(image)
         crop = Image.fromarray(image[y0:y1, x0:x1]).convert("L")
         size = size or (width, round(width * crop.height / crop.width))
-        return np.asarray(crop.resize(size, Image.Resampling.BOX), dtype=float)
+        return crop.resize(size, Image.Resampling.BOX)
 
-    first = normal(a, None)
-    second = normal(b, (first.shape[1], first.shape[0]))
-    return float(np.corrcoef(first.ravel(), second.ravel())[0, 1])
+    want = small(wanted, None)
+    got = small(seen, want.size)
+
+    def lacking(marks: Image.Image, there: Image.Image) -> int:
+        nearby = np.asarray(there.filter(ImageFilter.MinFilter(7)))
+        return int(((np.asarray(marks) < 140) & (nearby > 200)).sum())
+
+    return lacking(want, got), lacking(got, want)
+
+
+def without_a_patch(page: np.ndarray) -> np.ndarray:
+    """The page with one small piece of its ink wiped, to test a check with."""
+    x0, y0, x1, y1 = ink_box(page)
+    high, wide = (y1 - y0) // 30, (x1 - x0) // 15
+    dark = page.min(axis=2) < 140
+    corners = [(y, x) for y in range(y0, y1 - high, high) for x in range(x0, x1 - wide, wide)]
+    y, x = max(corners, key=lambda c: dark[c[0] : c[0] + high, c[1] : c[1] + wide].sum())
+    broken = page.copy()
+    broken[y : y + high, x : x + wide] = 255
+    return broken
 
 
 def now() -> str:

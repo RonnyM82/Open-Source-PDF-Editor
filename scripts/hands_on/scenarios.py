@@ -28,15 +28,15 @@ from checks import (
     Report,
     annotations,
     changed_outside,
-    content_lines,
     content_text,
     grow,
     images,
     ink_box,
-    likeness,
     load,
+    marks_apart,
     render,
     unlike,
+    without_a_patch,
     words,
 )
 from winput import Screen, screenshot, user32, wait_until
@@ -292,11 +292,12 @@ def edit_list(run: Run) -> None:
     retype(app, page, last.bbox, "")
     app.save()
     report.shot(app.shot(), "emptied")
-    lines = content_lines(path)
-    report.check(
-        "the shortened bullet was saved", "• Payments by credit card incur a 2.5%" in lines
-    )
-    report.check("emptying a bulleted item leaves no stray bullet", "•" not in lines)
+    text = content_text(path)
+    kept = "• Payments by credit card incur a 2.5% "
+    report.check("the shortened bullet was saved", kept in text and "surcharge" not in text, text)
+    report.check("the emptied item is gone", "Quotation is valid for" not in text)
+    # The line of capitals under the list starts and ends with two of its own.
+    report.equal("emptying a bulleted item leaves no stray bullet", text.count("•"), 3 + 4)
     run.close(app)
 
 
@@ -962,21 +963,12 @@ def window(run: Run) -> None:
     time.sleep(0.5)
     page = app.page(path)
     report.shot(app.shot(), "afterwards")
-    seen = page_picture(app, page)
+    seen = np.asarray(page_picture(app, page).convert("RGB"))
     drawn = render(path, dpi=150)
-    alike = likeness_same_frame(seen, drawn)
-    report.check("the page is drawn in full afterwards", alike > 0.95, f"{alike:.3f}")
+    report.equal("the page is drawn in full afterwards", marks_apart(seen, drawn), (0, 0))
+    noticed = marks_apart(without_a_patch(seen), drawn)[0]
+    report.check("a small missing piece would have been noticed", noticed > 0, noticed)
     run.close(app)
-
-
-def likeness_same_frame(seen, drawn) -> float:
-    """Screen against file, same framing: catches a blank or half-drawn page."""
-    import numpy as np
-
-    size = (900, round(900 * drawn.shape[0] / drawn.shape[1]))
-    a = np.asarray(seen.convert("L").resize(size, winput.Image.Resampling.BOX), dtype=float)
-    b = winput.Image.fromarray(drawn).convert("L").resize(size, winput.Image.Resampling.BOX)
-    return float(np.corrcoef(a.ravel(), np.asarray(b, dtype=float).ravel())[0, 1])
 
 
 def back_in_front(app: PdfEditor) -> None:
@@ -1134,11 +1126,13 @@ def printing(run: Run) -> None:
         report.equal(f"{name}: pages and which way round", *shapes)
         for page in range(min(len(s) for s in shapes)):
             printed, original = render(out, page, dpi=150), render(path, page, dpi=150)
-            alike = likeness(printed, original)
-            report.check(f"{name} page {page + 1} looks like the original", alike > 0.9, alike)
+            apart = marks_apart(printed, original)
+            report.equal(f"{name} page {page + 1} looks like the original", apart, (0, 0))
+            noticed = marks_apart(without_a_patch(printed), original)[0]
+            report.check(
+                f"{name}: a small missing piece would have been noticed", noticed > 0, noticed
+            )
             report.shot(winput.Image.fromarray(printed), f"{name}-{page + 1}-printed")
-        other = likeness(printed, render(run.copy("sample_invoice_ocr.pdf"), dpi=150))
-        report.check(f"{name}: a different page would have been noticed", other < 0.7, other)
         run.close(app)
     report.equal("the default printer is as it was", default_printer(), usual)
 
@@ -1271,6 +1265,7 @@ def signing(run: Run) -> None:
 
     page = app.page(path)
     app.menu("Sign", "Place signature")
+    report.shot(app.shot(), "ready-to-drag")
     if not uia.find(app.hwnd, "Drag where the signature should appear", type="Text", timeout=5):
         raise NotFound("the hint that says where to drag")
     spot = (320.0, 340.0, 520.0, 400.0)

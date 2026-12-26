@@ -347,3 +347,32 @@ def test_shift_enter_breaks_the_line_within_an_item(qapp, tmp_path):
         assert len(specs[0].lines) == 2  # two visual lines, one item
     finally:
         window.close()
+
+
+@pytest.mark.parametrize("bullet", ["•", "▪"])
+def test_a_bulleted_line_opens_on_one_line(qapp, tmp_path, bullet):
+    """The box left out the room for the bullet, so it broke inside a word."""
+    path = tmp_path / "items.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_font("F", fontfile=str(marker_fontfile()))
+        for i, line in enumerate(("Zebra first item on the list", "Zebra second item")):
+            page.insert_text((90, 200 + i * 15), bullet, fontname="F", fontsize=11)
+            page.insert_text((108, 200 + i * 15), line, fontname="helv", fontsize=11)
+        doc.save(path)
+    window = MainWindow()
+    try:
+        window.open_path(path)
+        view = window.active_view
+        view.set_edit_mode(True)
+        view._begin_paragraph_edit(0, _geom_para(view, "first item"))
+        editor = view._para_editor
+        assert editor.caret_list_state()[0] == "bullet"
+        editor.document().setTextWidth(editor.width() - 2 * editor.frameWidth())
+        block = editor.document().begin()
+        while block.isValid():
+            assert block.layout().lineCount() == 1, block.text()
+            block = block.next()
+        editor._cancel()
+    finally:
+        window.close()

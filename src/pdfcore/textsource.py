@@ -155,6 +155,11 @@ class SearchHit:
     rects: tuple[Rect, ...]
 
 
+# Hyphens that look the same but are other characters: versions before 0.12.4
+# wrote them, and so do some other programs.
+_PLAIN_HYPHEN = str.maketrans("\xad\u2010\u2011", "---")
+
+
 def search_words(words: Sequence[WordLike], query: str) -> list[tuple[Rect, ...]]:
     """Find ``query`` in ``words``; one entry per occurrence, reading order.
 
@@ -168,7 +173,7 @@ def search_words(words: Sequence[WordLike], query: str) -> list[tuple[Rect, ...]
     a mid-word match covers its whole word. Works identically for native
     ``Word`` and recognised ``OcrWord`` input — the ONE matcher for both.
     """
-    needle = " ".join(query.lower().split())
+    needle = " ".join(query.lower().translate(_PLAIN_HYPHEN).split())
     if not needle:
         return []
     # Haystack + per-word offset spans, built from the SAME lower-cased text.
@@ -177,7 +182,7 @@ def search_words(words: Sequence[WordLike], query: str) -> list[tuple[Rect, ...]
     pos = 0
     for line_idx, line in enumerate(group_lines(words)):
         for word in line:
-            lowered = word.text.lower()
+            lowered = word.text.lower().translate(_PLAIN_HYPHEN)
             if pieces:
                 pos += 1  # the joining space
             spans.append((pos, pos + len(lowered), line_idx, word))

@@ -172,6 +172,34 @@ def test_ctrl_delete_in_a_text_box_deletes_a_word_not_the_page(
         window.close()
 
 
+@pytest.mark.parametrize("keep", [True, False])
+def test_the_page_has_the_keyboard_back_after_an_edit(qapp, multipage_pdf, keep):
+    """The hidden editor kept it, so Ctrl+Delete and Page Down did nothing."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    window = MainWindow()
+    try:
+        window.open_path(multipage_pdf)
+        window.show()
+        view = window.active_view
+        view.set_edit_mode(True)
+        qapp.processEvents()
+        view._begin_paragraph_edit(0, view.document.paragraphs(0)[0])
+        editor = view._para_editor
+        QTest.keyClicks(editor, "x")
+        if keep:
+            QTest.keyClick(editor, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+        else:
+            QTest.keyClick(editor, Qt.Key.Key_Escape)
+        assert qapp.focusWidget() is view._canvas
+        QTest.keyClick(view._canvas, Qt.Key.Key_Delete, Qt.KeyboardModifier.ControlModifier)
+        assert view.page_count == 4
+    finally:
+        window.hide()  # a visible window asks about unsaved changes
+        window.close()
+
+
 def test_add_blank_page_is_undoable(qapp, multipage_pdf):
     window = MainWindow()
     try:
