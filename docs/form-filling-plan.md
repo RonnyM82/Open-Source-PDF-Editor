@@ -1,6 +1,6 @@
 # Form filling
 
-Status: **APPROVED. F1 is done** (2026-12-26, for version 0.12.1). Nothing else
+Status: **APPROVED. F1 is done** and released as version 0.12.1 (2026-12-26). Nothing else
 has been built. Scott's three decisions are in section 8. The next step is F2.
 
 This plan covers filling in the fields of an existing PDF form: text boxes, tick
@@ -83,6 +83,8 @@ F1 also turned up these points:
   unprotected copy made in `save_signed` in `src/pdfcore/document.py`. It should
   be fixed before F7 at the latest.
 - Split still refuses a file that needs a password to open, as it did before.
+- Version 0.12.1 was built from the F1 work alone. The fix for overlapping images
+  (pull request 8) is on the main branch but is not in a release yet.
 - Insert and Merge still use the page copier. They were not changed or
   re-tested against the three extra faults above.
 
