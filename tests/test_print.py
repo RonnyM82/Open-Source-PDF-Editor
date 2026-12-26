@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import pymupdf
+import pytest
 
-from pdfapp.print_support import compute_target_rect
+from pdfapp.print_support import PrintOptions, compute_target_rect
+from pdfcore.document import PdfDocument
 
 # --- pure target-rect math (no Qt) --------------------------------------
 
@@ -308,3 +310,44 @@ def test_print_dialog_preview_button_emits_signal(qapp):
     dialog.previewRequested.connect(lambda: fired.append(True))
     dialog._preview_button.click()
     assert fired == [True]
+
+
+@pytest.mark.parametrize("orientation", ["auto", "landscape"])
+def test_picking_another_printer_keeps_paper_and_direction(
+    qapp, tmp_path, monkeypatch, orientation
+):
+    """Windows resets both to the new printer's own settings, so a landscape
+    quote came out small on upright paper (2026-12-26)."""
+    from PySide6.QtGui import QPageLayout, QPageSize
+    from PySide6.QtPrintSupport import QPrinter
+
+    from pdfapp import print_support
+
+    src = tmp_path / "landscape.pdf"
+    with pymupdf.open() as raw:
+        raw.new_page(width=842, height=595).insert_text((72, 72), "wide")
+        raw.save(src)
+    out = tmp_path / "printed.pdf"
+
+    class PicksAnotherPrinter:
+        DialogCode = print_support.QPrintDialog.DialogCode
+
+        def __init__(self, printer, _parent):
+            self.printer = printer
+
+        def exec(self):
+            self.printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+            self.printer.setOutputFileName(str(out))
+            self.printer.setPageSize(QPageSize(QPageSize.PageSizeId.Letter))
+            self.printer.setPageOrientation(QPageLayout.Orientation.Portrait)
+            return self.DialogCode.Accepted
+
+    monkeypatch.setattr(print_support, "QPrintDialog", PicksAnotherPrinter)
+    names = iter(["first printer", "another printer"])
+    monkeypatch.setattr(print_support, "_printer_name", lambda _printer: next(names))
+    options = PrintOptions(orientation=orientation, page_size_id=QPageSize.PageSizeId.A4)
+    with PdfDocument.open(src) as doc:
+        print_support.print_document(None, doc, options)
+    with pymupdf.open(out) as printed:
+        width, height = printed[0].rect.width, printed[0].rect.height
+    assert (round(width), round(height)) == (842, 595)
