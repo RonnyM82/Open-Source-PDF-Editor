@@ -516,6 +516,8 @@ def _place_text(
         )
         if rc < 1:
             raise ValueError(f"could not place text fragment {piece!r}")
+        if piece_style.fontfile is not None:
+            glyphs.keep_readable(page, **_font_kwargs(piece_style))
         advance = _style_text_width(piece_style, piece)
         x, y = x + advance * bx, y + advance * by
 

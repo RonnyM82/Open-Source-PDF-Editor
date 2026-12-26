@@ -7,6 +7,8 @@ editing a line that held a dash, a curly quote or a macron silently damaged it
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pymupdf
 import pytest
 
@@ -125,6 +127,28 @@ def test_search_finds_macrons_after_saving(blank, tmp_path):
     blank.save(tmp_path / "s.pdf")
     with PdfDocument.open(tmp_path / "s.pdf") as saved:
         assert "Whānau – trust" in saved.page_text(0).text.replace("\xa0", " ")
+
+
+@pytest.mark.parametrize("font", ["arial", "times", "cour", "calibri", "segoeui"])
+def test_an_embedded_font_reads_back_as_typed(blank, tmp_path, font):
+    """A hyphen came back as a soft hyphen, so nothing could search for "C-Thru"."""
+    path = Path(rf"C:\Windows\Fonts\{font}.ttf")
+    if not path.exists():
+        pytest.skip(f"{path} is not on this computer")
+    text = "C-Thru (8 ft); 3·4 Tāmaki – “ok” µ Ω €5"
+    blank.insert_text(0, (72, 100), text, style=TextStyle(fontfile=str(path)))
+    blank.insert_text(0, (72, 130), "Second-line", style=TextStyle(fontfile=str(path)))
+    blank.save(tmp_path / "out.pdf")
+    with pymupdf.open(tmp_path / "out.pdf") as doc:
+        assert doc[0].get_text().splitlines() == [text, "Second-line"]
+        assert doc[0].search_for("C-Thru") and doc[0].search_for("Second-line")
+
+
+def test_search_finds_a_hyphen_an_older_version_wrote(blank):
+    page = blank._doc[0]
+    page.insert_text((72, 100), "C-Thru box", fontname="F", fontfile=r"C:\Windows\Fonts\arial.ttf")
+    assert "\xad" in page.get_text()
+    assert len(blank.search("c-thru box")) == 1
 
 
 def test_typing_after_making_a_signed_copy_is_not_garbled(blank, tmp_path):

@@ -16,6 +16,7 @@ for U+00B7 without a word: "A–B" became "A·B". So:
 from __future__ import annotations
 
 import os
+import re
 import unicodedata
 from functools import lru_cache
 
@@ -177,6 +178,63 @@ def _candidates(code: str) -> list[str]:
 
 def has_glyph(path: str, ch: str) -> bool:
     return ch.isspace() or bool(font(path).has_glyph(ord(ch)))
+
+
+@lru_cache(maxsize=16)
+def _first_meanings(path: str) -> dict[int, int]:
+    """Glyph number to the lowest character it stands for."""
+    face, meanings = font(path), {}
+    for code in sorted(face.valid_codepoints()):
+        glyph = face.has_glyph(code)
+        if glyph and code >= 0x20:
+            meanings.setdefault(glyph, code)
+    return meanings
+
+
+_READABLE = b"% readable"
+
+
+def keep_readable(page: pymupdf.Page, fontname: str, fontfile: str) -> None:
+    """Make text just written in an embedded font read back as it was typed.
+
+    One glyph often stands for several characters. MuPDF writes down the last of
+    them, so "-" came back as a soft hyphen, a space as a no-break space and ";"
+    as the Greek question mark, and no search in any program found "C-Thru". This
+    rewrites the font's table with the first of them.
+    """
+    doc = page.parent
+    for row in page.get_fonts():
+        if row[4] != fontname or row[2] != "Type0":
+            continue
+        kind, value = doc.xref_get_key(row[0], "ToUnicode")
+        if kind != "xref":
+            return
+        xref = int(value.split()[0])
+        table = doc.xref_stream(xref)
+        if table.endswith(_READABLE):
+            return
+        meanings: dict[int, bytes] = {}
+        for section, body in re.findall(rb"beginbf(range|char)(.*?)endbf", table, re.DOTALL):
+            for line in body.split(b"\n"):
+                codes = re.findall(rb"<([0-9a-fA-F]+)>", line)
+                if section == b"range" and len(codes) == 3:
+                    first, last, start = (int(c, 16) for c in codes)
+                    for i in range(last - first + 1):
+                        meanings[first + i] = b"%04x" % (start + i)
+                elif section == b"char" and len(codes) == 2:
+                    meanings[int(codes[0], 16)] = codes[1]
+        for glyph, code in _first_meanings(fontfile).items():
+            if glyph in meanings and code <= 0xFFFF:
+                meanings[glyph] = b"%04x" % code
+        rows = [b"<%04x> <%s>" % item for item in sorted(meanings.items())]
+        head = table[: re.search(rb"\d+ beginbf", table).start()]
+        blocks = [
+            b"%d beginbfchar\n%s\nendbfchar\n" % (len(part), b"\n".join(part))
+            for part in (rows[i : i + 100] for i in range(0, len(rows), 100))
+        ]
+        tail = table[table.rindex(b"endcmap") :]
+        doc.update_stream(xref, head + b"".join(blocks) + tail.rstrip() + b"\n" + _READABLE)
+        return
 
 
 def _everyday(ch: str) -> str:

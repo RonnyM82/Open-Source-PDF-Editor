@@ -393,6 +393,8 @@ class _RichOverlayBase(QTextEdit):
         block = self.document().begin()
         while block.isValid():
             width = 0.0
+            if block.textList() is not None:  # the room its bullet stands in
+                width = block.textList().format().indent() * self.document().indentWidth()
             it = block.begin()
             while not it.atEnd():
                 fragment = it.fragment()
@@ -474,15 +476,22 @@ class _RichOverlayBase(QTextEdit):
         self._committed_text = self.toPlainText()
         self._committed_pieces = self._pieces()
         self._committed_blocks = self.blocks_state()
-        self.hide()
+        self._put_away()
         self.committed.emit(self._committed_text)
 
     def _cancel(self) -> None:
         if not self._active:
             return
         self._active = False
-        self.hide()
+        self._put_away()
         self.cancelled.emit()
+
+    def _put_away(self) -> None:
+        """Hide, and hand the keyboard to the page: Qt can leave it with a hidden
+        editor, and then the page's own keys do nothing."""
+        if self.hasFocus():
+            self.parentWidget().setFocus()
+        self.hide()
 
     def committed_pieces_for(self, text: str) -> list[tuple[str, QTextCharFormat]] | None:
         """The rich pieces of the last commit, iff they match ``text``.

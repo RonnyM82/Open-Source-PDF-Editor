@@ -209,11 +209,20 @@ class PdfEditor(Program):
         if bar is None:
             raise NotFound(f"no menu {path[0]!r}")
         self.screen.click(*bar.centre)
-        for step in path[1:]:
+        x, y = bar.centre
+        for depth, step in enumerate(path[1:]):
             item = self.popup_item(step)
             if not item.enabled:
                 raise NotFound(f"menu item {step!r} is greyed out")
+            # Down and then across (across and then down into a side menu): the
+            # straight line crosses the next title, which opens ITS menu instead.
+            left, _top, right, _bottom = item.rect
+            if depth == 0:
+                self.screen.move(min(max(x, left + 8), right - 8), item.centre[1])
+            else:
+                self.screen.move(item.centre[0], y)
             self.screen.click(*item.centre)
+            x, y = item.centre
 
     def popup_item(self, name: str, timeout: float = 5.0) -> uia.Element:
         """An entry of whichever menu is open (menu bar, right-click, dropdown)."""
