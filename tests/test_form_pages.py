@@ -14,7 +14,7 @@ from pathlib import Path
 import pymupdf
 import pytest
 
-from pdfcore import pages
+from pdfcore import pages, signing
 from pdfcore.document import PdfDocument
 
 SAMPLES = Path(__file__).resolve().parents[1] / "samples"
@@ -295,6 +295,44 @@ def test_protected_form_survives_extract_reorder_and_undo(tmp_path, user_pw):
     _assert_working(undone, FORM_PAGES, CALC_ORDER, password=OWNER_PW)
     with PdfDocument.open(moved, password=OWNER_PW) as doc:
         assert doc.is_protected
+
+
+@pytest.mark.parametrize("in_place", [False, True], ids=["save", "save_in_place"])
+@pytest.mark.parametrize("user_pw", ["", USER_PW], ids=["owner_only", "user_and_owner"])
+def test_signing_a_protected_form_leaves_the_original_readable(
+    tmp_path, signer_p12, user_pw, in_place
+):
+    """The signed copy is unprotected; making it must not garble the text
+    strings in later protected saves (or undo snapshots) of the original."""
+    path = tmp_path / "locked.pdf"
+    _build_form(path, encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw=OWNER_PW, user_pw=user_pw)
+    signer = signing.load_pkcs12_signer(signer_p12.path, signer_p12.password)
+    signed, undone = tmp_path / "signed.pdf", tmp_path / "undone.pdf"
+    saved = path if in_place else tmp_path / "saved.pdf"
+    # Open the way a recipient does: with the user password, or with none.
+    with PdfDocument.open(path, password=user_pw or None) as doc:
+        doc.save_signed(signed, signer)
+        snapshot = doc.snapshot()
+        if in_place:
+            doc.save_in_place()
+        else:
+            doc.save(saved)
+        doc.restore(snapshot)
+        doc.save(undone)
+
+    for original in (saved, undone):
+        _assert_working(original, FORM_PAGES, CALC_ORDER, password=OWNER_PW)
+        with PdfDocument.open(original, password=OWNER_PW) as doc:
+            assert doc.is_protected
+            assert doc.needs_pass is bool(user_pw)
+
+    with PdfDocument.open(signed) as doc:
+        assert not doc.is_protected
+        fields = _boxes(doc._doc)
+    fields[0].pop(signing.DEFAULT_FIELD_NAME, None)  # the signature's own field
+    assert fields == FORM_PAGES
+    checks = signing.verify_pdf_signatures(signed.read_bytes())
+    assert len(checks) == 1 and checks[0].intact and checks[0].valid
 
 
 def test_split_permissions_locked_form(tmp_path):

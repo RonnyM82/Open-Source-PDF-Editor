@@ -211,7 +211,7 @@ def insert_blank(doc: pymupdf.Document, at: int, width: float, height: float) ->
     boxregistry.remap_pages(doc, {i: (i + 1 if i >= at else i) for i in range(old_count)})
 
 
-def _form_copy(doc: pymupdf.Document, password: str | None) -> pymupdf.Document:
+def unlocked_copy(doc: pymupdf.Document, password: str | None) -> pymupdf.Document:
     """A separate copy of ``doc`` as it stands now, unsaved changes included.
 
     The copy MUST keep the encryption. Serialising an encrypted document
@@ -221,7 +221,7 @@ def _form_copy(doc: pymupdf.Document, password: str | None) -> pymupdf.Document:
     copy = pymupdf.open(stream=doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_KEEP), filetype="pdf")
     if copy.needs_pass and not copy.authenticate(password or ""):
         copy.close()
-        raise ValueError("the document's password is needed to extract its pages")
+        raise ValueError("the document's password is needed to copy it")
     return copy
 
 
@@ -245,7 +245,7 @@ def extract(
         raise ValueError("extract page index is outside the document")
 
     if doc.is_form_pdf:
-        dst = _form_copy(doc, password)
+        dst = unlocked_copy(doc, password)
     else:
         dst = pymupdf.open()
     try:

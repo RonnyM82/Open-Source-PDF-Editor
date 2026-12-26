@@ -77,11 +77,17 @@ F1 also turned up these points:
   copy.** The next protected save of the open document then has unreadable field
   names and values. Any copy of an open document must keep its protection and be
   unlocked with the password, as undo snapshots already do.
-- **Signing has this fault today, and it is not fixed.** Signing a protected
-  form and then saving the original document garbles the original's field names
-  and values. This was reproduced through the app's own code. The cause is the
-  unprotected copy made in `save_signed` in `src/pdfcore/document.py`. It should
-  be fixed before F7 at the latest.
+- **Signing had this fault too. It was fixed on 2026-12-26, after version 0.12.1,
+  and is not in a release yet.** Signing a protected form and then saving the
+  original document garbled the original's field names and values. `save_signed`
+  in `src/pdfcore/document.py` now makes the unprotected version from a temporary
+  copy, as Extract does. The signed copy is still unprotected by design. The
+  tests cover both kinds of password protection, both ways of saving, and undo
+  snapshots. No other code makes an unprotected copy of an open document.
+- Saving with changed or removed protection leaves the open document in the same
+  bad state. The app is not affected, because it closes and reopens the document
+  after every successful save. Any new code that saves and then carries on with
+  the same open document would be.
 - Split still refuses a file that needs a password to open, as it did before.
 - Version 0.12.1 was built from the F1 work alone. The fix for overlapping images
   (pull request 8) is on the main branch but is not in a release yet.

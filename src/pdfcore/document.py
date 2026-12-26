@@ -510,7 +510,17 @@ class PdfDocument:
             raise ValueError(
                 "Cannot sign over the currently-open file; save the signed copy to a new path."
             )
-        data = self._doc.tobytes(garbage=4, deflate=True)
+        # Never flatten the OPEN document when it is encrypted: writing it out
+        # unprotected garbles the text strings in its later protected saves and
+        # snapshots. Flatten a throwaway copy instead.
+        if self.is_protected:
+            copy = pages.unlocked_copy(self._doc, self._password)
+            try:
+                data = copy.tobytes(garbage=4, deflate=True)
+            finally:
+                copy.close()
+        else:
+            data = self._doc.tobytes(garbage=4, deflate=True)
         result = signing.sign_pdf_bytes(
             data,
             signer,
