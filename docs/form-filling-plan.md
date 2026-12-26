@@ -287,6 +287,64 @@ of the loan form is filled, saved, reopened and reset.
 
 1626 tests pass, 4 are skipped, and only the known one fails.
 
+### What F5 did
+
+[F5 RESULT]
+
+### What F6 did
+
+F6 was built on 2026-12-26. The screen side of form filling is
+`src/pdfapp/form_filling.py`. Each open document has one `FormFiller`, reached as
+`view.forms`. Its tests are `tests/test_ui_forms.py`.
+
+It does everything in section 2. These points were not in the design:
+
+- A fill goes on the undo stack only when it changed something. A refused entry or
+  one that changes nothing is not pushed, because a push throws away everything that
+  could be redone. `DocumentView.push_finished` takes a change that has already been
+  made, with the snapshot from before it.
+- One fill can change several pages. Only those pages are redrawn.
+- The text editor no longer sees the values in form fields. Search, copy and Extract
+  Text still do.
+- Something typed but not accepted yet counts as an unsaved change. It is accepted
+  before the app saves, prints, signs, closes or changes page.
+- MuPDF draws an orange "SIGN" tag in every empty signature box. The tag is not in the
+  file. It is shown on screen as a prompt, and is left out of printing, search and
+  Extract Text.
+- After a save, every object number in the file can change. The app now drops its
+  stored page details and selections after a save. Before this, moving a picture after
+  deleting a page and saving could put a different picture in its place. That fault
+  was in every release, and its fix ships in 0.12.4.
+
+These choices were made where the plan left them open:
+
+- Tab goes from the last box of the form back to the first.
+- When Tab or Enter leads to a refusal, the box stays open with the typed text so it
+  can be put right. Clicking away drops the entry.
+- Two quick clicks on a tick box change it once.
+- Changing a drop-down with the arrow keys is one step, stored when the box is left.
+  A choice made in the open list is stored at once.
+- A list that allows several choices is stored when the box is left.
+- Clicking a read-only box says why it cannot be filled in, and its text can still be
+  selected.
+- Only boxes that can be filled or signed are tinted.
+
+### What F7 did
+
+F7 was built on 2026-12-26. Its tests are `tests/test_sign_form_box.py`. Clicking an
+empty signature box opens the Sign window. The signature goes in that box, with or
+without an image. `sign_pdf_bytes` accepts an image without a rectangle when the named
+box already exists and is empty. The signed copy opens in its own tab, with every box
+locked and the reason given.
+
+- A second person can sign another empty box in a form that is already signed. That
+  adds to the file, so the first signature stays valid.
+- A protected form that does not allow editing is not signed. The signed copy would
+  lose the protection, so the app asks for the document to be unlocked first. The Sign
+  menu already had this rule.
+- The filled tax form was signed both ways with a generated certificate, and the
+  signature was valid each time.
+
 ## 5. Signing
 
 The rule for the first version is fill first and sign last.
@@ -303,9 +361,8 @@ explains why. An empty signature box does not count as a signature.
 
 The existing signing code can already sign into a form's own empty signature
 box. It was tested on a flattened copy of the filled tax form, which is what the
-app's signing already produces, and the signature checked as valid. The main
-work is on the screen: clicking the box would open the existing Sign window. One
-small engine change is needed so that a signature image can be used there.
+app's signing already produces, and the signature checked as valid. F7 did the
+screen work and the small engine change that lets a signature image be used there.
 
 ## 6. Component updates
 
@@ -546,6 +603,24 @@ with no warning. PyMuPDF does this to every character above U+00FF. The fix is i
 - Text with any other character, such as a macron, goes into the matching Windows
   font, which is embedded.
 - A character that no font on the computer has is refused before anything changes.
+
+The script and the tests around it found more faults that people using 0.12.2 have.
+All of them are fixed in 0.12.4:
+
+- Deleting a text box that a comment partly covered could remove other lines.
+- Any edit to a tightly set bullet list was refused, and a list emptied of its text
+  left a stray bullet.
+- Moving a picture after deleting a page and saving could place a different picture.
+- Text still being typed when the file was saved was left out of the file.
+- A landscape page could print on portrait paper when a different printer was picked in
+  the Windows print window.
+
+One more was new since 0.12.2 and was caught before release: PySide6 6.11.3 left the
+page number box in the toolbar blank.
+
+**The tests were slowing Windows down.** Each test run left twelve icon fonts loaded
+until the user signed out, and 516 copies had built up. That made every program slow to
+start. `tests/conftest.py` now prevents it, and the leftovers were unloaded.
 
 The same work found that making a signed copy renumbered the open document, so text
 typed into the original afterwards could come out garbled. The copy is now made

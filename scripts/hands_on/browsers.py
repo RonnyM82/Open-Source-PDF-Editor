@@ -5,7 +5,11 @@ settings are touched and the screen is not needed. For every page this saves a
 screenshot. From Firefox it also reads the value of every box, because its PDF
 viewer turns each one into an ordinary input.
 
-    python browsers.py <folder with *.pdf> <output folder>
+    python browsers.py <output folder>
+
+fills the sample forms (fill_forms.py), opens them in both, compares every value
+Firefox shows with what the engine stored, and exits 1 if any differs. Chrome
+shows a picture only, so its screenshots are for looking at.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ import tempfile
 from pathlib import Path
 
 import aiohttp
+import fill_forms
 import pymupdf
 
 CHROME = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
@@ -213,6 +218,38 @@ async def main(folder: Path, out: Path) -> dict:
     return values
 
 
+def _same(kind: str, shown, want) -> bool:
+    """Firefox formats numbers ("1,061.45"), and drops a space from a comb box."""
+    if isinstance(want, bool) or shown == want:
+        return shown == want
+    numbers = [re.sub(r"[,$% ]", "", str(v)) for v in (shown, want)]
+    try:
+        return abs(float(numbers[0]) - float(numbers[1])) < 0.005
+    except ValueError:
+        return kind == "comb" and numbers[0] == numbers[1]
+
+
+def compare(shown: dict, expected: dict) -> list[str]:
+    """One line for every box that does not show what the engine stored."""
+    wrong = []
+    for form, boxes in expected.items():
+        checked = 0
+        for key, box in boxes.items():
+            if box["kind"] in ("signature", "button"):
+                continue
+            checked += 1
+            got = shown[form].get(key, {}).get("value", "nothing at all")
+            want = box["shown"] if box["kind"] in ("combo", "list") else box["value"]
+            kind = "comb" if box["comb"] else box["kind"]
+            if not _same(kind, got, want):
+                wrong.append(f"{form} {box['name']!r}: Firefox shows {got!r}, stored {want!r}")
+        print(f"{form}: {checked} boxes compared")
+    return wrong
+
+
 if __name__ == "__main__":
-    read = asyncio.run(main(Path(sys.argv[1]), Path(sys.argv[2])))
-    print({name: len(boxes) for name, boxes in read.items()})
+    folder = Path(sys.argv[1])
+    expected = fill_forms.main(folder)
+    wrong = compare(asyncio.run(main(folder, folder / "browsers")), expected)
+    print("\n".join(wrong) or "every box in Firefox shows what was stored")
+    sys.exit(1 if wrong or not expected else 0)
