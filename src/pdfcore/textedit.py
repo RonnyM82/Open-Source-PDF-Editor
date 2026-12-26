@@ -350,18 +350,28 @@ def _blocks_gutter(runs: list[StyledRun], blocks: Sequence[ListBlock | None]) ->
 
 def _specs_gutter(specs: Sequence[BlockSpec]) -> float:
     """The deepest gutter a paragraph's EXISTING list blocks occupy — the
-    old half of the widen-by-the-difference rule (helv-measured; the marker
-    font's widths differ by well under the _LIST_HANG floor)."""
+    old half of the widen-by-the-difference rule. Measured from where the text
+    really starts: assuming our own hang made every tightly set list (a bullet
+    and one space) look wide enough already, so its longest line wrapped and
+    the edit was refused (2026-12-26)."""
     gutter = 0.0
     for spec in specs:
         if spec.kind is None:
             continue
-        size = next(
-            (s.size for line in spec.lines for s in line if s.text.strip()),
-            11.0,
-        )
-        style = TextStyle(size=size)
-        gutter = max(gutter, _marker_gutter(style, spec.kind, spec.level, spec.marker))
+        first = [s for s in spec.lines[0] if s.text.strip()]
+        if spec.marker_span is not None:
+            left = spec.marker_span.bbox[0]
+            starts = [s.bbox[0] for s in first if s.bbox[0] > left + 0.1]
+            hang = min(starts) - left if starts else 0.0
+        else:
+            span = first[0]
+            lead, body = span.text[: spec.marker_chars], span.text[spec.marker_chars :]
+            hang = span.bbox[2] - span.bbox[0]
+            if body.strip():
+                style = TextStyle(size=span.size)
+                whole = _style_text_width(style, lead + body)
+                hang *= _style_text_width(style, lead) / whole if whole else 0.0
+        gutter = max(gutter, spec.level * LIST_INDENT_STEP + hang)
     return gutter
 
 
@@ -902,31 +912,22 @@ def _span_from_raw(
 def extract_spans(doc: pymupdf.Document, page_index: int) -> list[TextSpan]:
     """All text spans of one page, with mapped fonts and embedded detection.
 
-    Review-comment annotation text leaks into ``get_text("dict")`` (E11
-    probe) and must NEVER enter the editing surface — a comment is markup,
-    not editable page content — so spans whose centre falls inside a comment
-    rect are dropped here, at the single extraction gate.
+    A comment is markup, never editable page content, so the text is read
+    WITHOUT annotations. The page's own text under a comment stays: leaving it
+    out by position made a paragraph lose the lines a comment covered, and
+    deleting it then removed its neighbours instead (2026-12-26).
     """
     from pdfcore import comments as comments_module
 
     page = doc[page_index]
     embedded_by_font = _embedded_font_map(doc, page_index)
-    comment_rects = comments_module.comment_rects(doc, page_index)
     strokes = _page_line_strokes(page)
-
-    def outside_comments(raw: dict) -> bool:
-        if not comment_rects:
-            return True
-        bx = raw["bbox"]
-        cx, cy = (bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2
-        return not any(r[0] <= cx <= r[2] and r[1] <= cy <= r[3] for r in comment_rects)
 
     return [
         _span_from_raw(page_index, raw, embedded_by_font, _line_rotation(line), strokes)
         for block in comments_module.rawdict_without_annotations(page)["blocks"]
         for line in block.get("lines", ())
         for raw in line["spans"]
-        if outside_comments(raw)
     ]
 
 
@@ -1618,7 +1619,7 @@ def _merge_lines(marker: dict, body: dict) -> dict:
     }
 
 
-def _folded_page_blocks(page: pymupdf.Page, keep) -> list[list[dict]]:
+def _folded_page_blocks(page: pymupdf.Page) -> list[list[dict]]:
     """Per-block line lists with lone bullet markers folded onto their body
     lines — ACROSS blocks (list L1).
 
@@ -1634,7 +1635,7 @@ def _folded_page_blocks(page: pymupdf.Page, keep) -> list[list[dict]]:
     from pdfcore import comments as comments_module
 
     blocks = [
-        [line for line in block.get("lines", ()) if line["spans"] and keep(line)]
+        [line for line in block.get("lines", ()) if line["spans"]]
         for block in comments_module.rawdict_without_annotations(page)["blocks"]
         if block.get("type") == 0
     ]
@@ -1727,12 +1728,11 @@ def paragraph_at(
     """
     page = doc[page_index]
     embedded_by_font = _embedded_font_map(doc, page_index)
-    keep = _comment_line_filter(doc, page_index)
     strokes = _page_line_strokes(page)
     bounds = _normalize_boundaries(boundaries)
     # Hit-test in ORIGINAL block/line order — overlap ties (a box's line bbox
     # bleeding into a neighbour's) must resolve exactly as they always did.
-    for lines in _folded_page_blocks(page, keep):
+    for lines in _folded_page_blocks(page):
         hit = None
         for line in lines:
             bx0, by0, bx1, by1 = line["bbox"]
@@ -1744,7 +1744,7 @@ def paragraph_at(
         if _line_owned(hit, bounds):
             # A registered-box region IS one paragraph — page-wide, even when
             # MuPDF put its lines in different blocks (E10.7).
-            region_lines, _plain = _partition_lines(page, bounds, keep)
+            region_lines, _plain = _partition_lines(page, bounds)
             region = _line_region(hit, bounds)
             return _build_paragraph(page_index, region_lines[region], embedded_by_font, strokes)
         kept = [line for line in lines if not _line_owned(line, bounds)]
@@ -1763,31 +1763,9 @@ def _line_owned(line: dict, bounds: Sequence[tuple[tuple[float, ...], str]]) -> 
     return bool(bounds) and _line_region(line, bounds) >= 0 and _line_rotation(line) == 0
 
 
-def _comment_line_filter(doc: pymupdf.Document, page_index: int):
-    """Line predicate dropping review-comment annotation text.
-
-    Comment text leaks into ``get_text("dict")`` like any FreeText — the
-    span extraction gate (:func:`extract_spans`) already drops it, and the
-    paragraph builders must apply the SAME exclusion or a comment reads as
-    an editable paragraph (found by the E11.5 shrinkwrap tests)."""
-    from pdfcore import comments as comments_module
-
-    rects = comments_module.comment_rects(doc, page_index)
-    if not rects:
-        return lambda line: True
-
-    def keep(line: dict) -> bool:
-        bx = line["bbox"]
-        cx, cy = (bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2
-        return not any(r[0] <= cx <= r[2] and r[1] <= cy <= r[3] for r in rects)
-
-    return keep
-
-
 def _partition_lines(
     page: pymupdf.Page,
     bounds: Sequence[tuple[tuple[float, ...], str]],
-    keep=lambda line: True,
 ) -> tuple[dict[int, list[dict]], list[list[dict]]]:
     """Split the page's dict lines into region-owned and plain groups.
 
@@ -1800,7 +1778,7 @@ def _partition_lines(
     """
     region_lines: dict[int, list[dict]] = {}
     plain_blocks: list[list[dict]] = []
-    for lines in _folded_page_blocks(page, keep):
+    for lines in _folded_page_blocks(page):
         if not bounds:
             if lines:
                 plain_blocks.append(lines)
@@ -1837,9 +1815,7 @@ def paragraphs_on_page(
     embedded_by_font = _embedded_font_map(doc, page_index)
     strokes = _page_line_strokes(page)
     result: list[Paragraph] = []
-    region_lines, plain_blocks = _partition_lines(
-        page, _normalize_boundaries(boundaries), _comment_line_filter(doc, page_index)
-    )
+    region_lines, plain_blocks = _partition_lines(page, _normalize_boundaries(boundaries))
     for region in sorted(region_lines):
         result.append(_build_paragraph(page_index, region_lines[region], embedded_by_font, strokes))
     for lines in plain_blocks:
@@ -2397,6 +2373,8 @@ def replace_paragraph_runs(
     # whole item's box-left (L4 increase/decrease indent) and forces the marker
     # to be DRAWN at the new position (the kept-glyph span cannot be moved).
     in_place = offset == (0.0, 0.0)
+    if not any(run.text.strip() for run in runs):
+        blocks = None  # everything was deleted: its bullet or number goes too
     if blocks is not None:
         # Block mode (list v2): per-block markers, indents and hanging
         # indents are laid out by _layout_block_runs with fragment x-offsets
@@ -3011,9 +2989,8 @@ def lines_in_box(
     keeps the positional read, which is only safe on a rect known to be alone.
     """
     page = doc[page_index]
-    keep = _comment_line_filter(doc, page_index)
     hits: list[dict] = []
-    for lines in _folded_page_blocks(page, keep):
+    for lines in _folded_page_blocks(page):
         for line in lines:
             bx0, by0, bx1, by1 = line["bbox"]
             cx, cy = (bx0 + bx1) / 2, (by0 + by1) / 2
