@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pymupdf
 import pytest
 
@@ -438,3 +440,164 @@ def test_the_progress_box_never_appears_after_the_job(qapp, multipage_pdf, tmp_p
         QTest.qWait(1300)
     boxes = [w for w in qapp.topLevelWidgets() if isinstance(w, QProgressDialog)]
     assert not any(w.isVisible() for w in boxes)
+
+
+class _SlowToClose:
+    """A painter whose last step takes as long as Microsoft Print to PDF's does."""
+
+    def __init__(self, seconds=0.6):
+        self.seconds, self.ended = seconds, False
+
+    def end(self):
+        time.sleep(self.seconds)
+        self.ended = True
+
+
+def test_the_window_stays_alive_while_windows_closes_the_print_job(qapp):
+    from PySide6.QtCore import QTimer
+
+    from pdfapp.print_support import _close_job
+
+    beats, timer = [], QTimer()
+    timer.timeout.connect(lambda: beats.append(1))
+    timer.start(20)
+    painter = _SlowToClose()
+    _close_job(painter)
+    assert painter.ended, "it must not come back before the job is closed"
+    assert len(beats) > 10
+
+
+def test_quitting_meanwhile_still_waits_for_the_job(qapp):
+    from PySide6.QtCore import QTimer
+
+    from pdfapp.print_support import _close_job
+
+    painter = _SlowToClose()
+    QTimer.singleShot(50, qapp.quit)
+    _close_job(painter)
+    assert painter.ended
+
+
+def test_the_document_is_back_to_normal_before_the_job_is_closed(qapp, multipage_pdf, tmp_path):
+    """The window is alive by then, so it may draw the page again."""
+    from pdfapp.print_support import PrintOptions, render_onto
+
+    with PdfDocument.open(multipage_pdf) as doc:
+        doc.add_comment(0, (50, 50, 90, 90), "Zebra", author="Zebra")
+        hidden, original, seen = [], doc.set_comments_hidden, []
+
+        def noting(hide):
+            hidden.append(hide)
+            return original(hide)
+
+        doc.set_comments_hidden = noting
+
+        def finish(painter):
+            seen.append(list(hidden))
+            painter.end()
+
+        render_onto(_pdf_printer(tmp_path / "a.pdf"), doc, PrintOptions(), finish=finish)
+        assert seen == [[True, False]]
+
+
+@pytest.mark.parametrize("way", ["file menu", "preview"])
+def test_both_ways_of_printing_close_the_job_in_the_background(
+    qapp, multipage_pdf, tmp_path, monkeypatch, way
+):
+    from PySide6.QtPrintSupport import QPrinter
+
+    from pdfapp import print_support
+
+    closed, real = [], print_support._close_job
+    monkeypatch.setattr(print_support, "_close_job", lambda p: (closed.append(1), real(p)))
+
+    def to_file(printer):
+        printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+        printer.setOutputFileName(str(tmp_path / "out.pdf"))
+        printer.setResolution(72)
+
+    class Accepts:
+        DialogCode = print_support.QPrintDialog.DialogCode
+
+        def __init__(self, printer, _parent):
+            to_file(printer)
+
+        def exec(self):
+            return self.DialogCode.Accepted
+
+    monkeypatch.setattr(print_support, "QPrintDialog", Accepts)
+    with PdfDocument.open(multipage_pdf) as doc:
+        options = print_support.PrintOptions()
+        if way == "file menu":
+            print_support.print_document(None, doc, options)
+        else:
+            dialog = print_support._build_preview_dialog(None, doc, options)
+            to_file(dialog._printer)
+            dialog.preview_widget.updatePreview()
+            assert not closed, "drawing the preview prints nothing"
+            dialog._print()
+        assert closed == [1]
+        with pymupdf.open(tmp_path / "out.pdf") as made:
+            assert made.page_count == doc.page_count
+
+
+def test_the_job_is_closed_with_other_python_code_free_to_run(qapp):
+    """``QPainter.end`` stops every Python thread, so a thread alone cured nothing."""
+    from PySide6.QtGui import QImage, QPainter
+
+    from pdfapp.print_support import _end_painting
+
+    image = QImage(20, 20, QImage.Format.Format_RGB32)
+    painter = QPainter(image)
+    assert _end_painting(painter), "Qt's own function was not found"
+    assert not painter.isActive()
+
+
+def test_the_window_answers_all_through_a_real_print_to_pdf(qapp, tmp_path, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtPrintSupport import QPrinterInfo
+
+    from pdfapp import print_support
+
+    name = "Microsoft Print to PDF"
+    if name not in QPrinterInfo.availablePrinterNames():
+        pytest.skip(f"no {name} here")
+    out = tmp_path / "out.prn"  # not .pdf: then Qt would write it without Windows
+
+    class Accepts:
+        DialogCode = print_support.QPrintDialog.DialogCode
+
+        def __init__(self, printer, _parent):
+            printer.setPrinterName(name)
+            printer.setOutputFileName(str(out))
+            assert printer.outputFormat() == printer.OutputFormat.NativeFormat
+
+        def exec(self):
+            return self.DialogCode.Accepted
+
+    monkeypatch.setattr(print_support, "QPrintDialog", Accepts)
+    raw = pymupdf.open()
+    raw.new_page().insert_text((72, 72), "Zebra")
+    raw.save(tmp_path / "in.pdf")
+    beats, timer = [time.perf_counter()], QTimer()
+    timer.timeout.connect(lambda: beats.append(time.perf_counter()))
+    timer.start(20)
+    with PdfDocument.open(tmp_path / "in.pdf") as doc:
+        print_support.print_document(None, doc, print_support.PrintOptions())
+    beats.append(time.perf_counter())
+    assert max(b - a for a, b in zip(beats, beats[1:], strict=False)) < 1.0
+    with pymupdf.open(out, filetype="pdf") as made:
+        assert made.page_count == 1
+
+
+def test_the_window_answers_between_pages_before_the_box_is_up(qapp):
+    from PySide6.QtCore import QTimer
+
+    from pdfapp.print_support import _progress_box, _show_page_number
+
+    beats = []
+    QTimer.singleShot(0, lambda: beats.append(1))
+    box = _progress_box(None, 3)
+    _show_page_number(box, 0)
+    assert beats and not box.isVisible()
+    box.reset()
