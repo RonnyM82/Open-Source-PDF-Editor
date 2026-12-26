@@ -126,7 +126,8 @@ class FormField:
     def typed_value(self) -> str:
         """The value as a person types it. A dot in a decimal-comma box would
         be read back as a separator between thousands."""
-        return self.value.replace(".", ",") if self.decimal_comma else self.value
+        plain = self.decimal_comma and _PLAIN_NUMBER.fullmatch(self.value)
+        return self.value.replace(".", ",") if plain else self.value
 
 
 @dataclass(frozen=True)
@@ -192,7 +193,7 @@ util.printd = function (format, date) {
 /* MuPDF refuses every time from 1:00 pm on, so it is given the 24-hour time. */
 var pdfed_time = AFParseTime;
 AFParseTime = function (string, date) {
-    var text = String(string).replace(/(\d{1,2})(:\d+(?::\d+)?)\s*([ap])\.?m\.?/i,
+    var text = String(string).replace(/(\d{1,2})(:\d+(?::\d+)?)\s*([ap])(?:\.?m\.?)?(?![a-z])/i,
         function (all, hour, rest, half) {
             hour = Number(hour);
             if (hour <= 12) hour = hour % 12 + (half.toLowerCase() == 'p' ? 12 : 0);
@@ -200,12 +201,39 @@ AFParseTime = function (string, date) {
         });
     return pdfed_time(text, date);
 };
-/* A box for a year alone refuses every year. */
+/* MuPDF refuses everything in a box for one part of a date, or for a time. */
+var pdfed_months = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
+    'september', 'october', 'november', 'december'];
 var pdfed_parse = AFParseDateEx;
 AFParseDateEx = function (string, format) {
-    if (format == 'yyyy' && /^\s*\d{4}\s*$/.test(string)) return new Date(Number(string), 0, 1);
+    var text = String(string).replace(/^\s+|\s+$/g, ''), number = Number(text), i;
+    if (format == 'yyyy' && /^\d{4}$/.test(text)) return new Date(number, 0, 1);
+    if (format == 'yy' && /^\d\d$/.test(text))
+        return new Date(number + (number < 50 ? 2000 : 1900), 0, 1);
+    if (/^mm?$/.test(format) && /^\d\d?$/.test(text))
+        return number >= 1 && number <= 12 ? new Date(2000, number - 1, 1) : null;
+    if (/^dd?$/.test(format) && /^\d\d?$/.test(text))
+        return number >= 1 && number <= 31 ? new Date(2000, 0, number) : null;
+    if (/^mmmm?$/.test(format)) {
+        for (i = 0; text.length >= 3 && i < 12; i++)
+            if (pdfed_months[i].indexOf(text.toLowerCase()) === 0) return new Date(2000, i, 1);
+        return null;
+    }
+    if (/^[Hh][HhMst: ]*$/.test(format)) return AFParseTime(text);
     return pdfed_parse(string, format);
 };
+/* Notes whether a script sets the figure it is asked for. */
+var pdfed_set = false;
+function pdfed_watch() {
+    var figure = event.value;
+    Object.defineProperty(event, 'value', {
+        configurable: true,
+        enumerable: true,
+        get: function () { return figure; },
+        set: function (wanted) { figure = wanted; pdfed_set = true; }
+    });
+    pdfed_set = false;
+}
 /* Standard parts of a field that MuPDF lacks. */
 (function (sample) {
     if (!sample) return;
@@ -247,9 +275,13 @@ AFMakeNumber = function (string) {
     if (typeof string != 'string') return null;
     var text = string.replace(/^\s+|\s+$/g, '');
     /* "$ 1,234.50" and "NZD 2 000" are read as people mean them, not as 1.2345. */
-    var pattern = /^[^\d.()-]*(-?)[^\d.()-]*([1-9]\d{0,2}(?:[, \u00a0]\d{3})+(?:\.\d*)?)\D*$/;
+    /* An accountant's (500) is minus 500, as is 500-. */
+    var owed = /^\(([^\d()-]*[\d., \u00a0]+[^\d()]*)\)$/.exec(text);
+    if (owed) text = '-' + owed[1];
+    var pattern = /^[^\d.-]*(-?)[^\d.-]*([1-9]\d{0,2}(?:[, \u00a0]\d{3})+(?:\.\d*)?)\D*$/;
     var grouped = pattern.exec(text);
-    if (grouped) text = grouped[1] + grouped[2].replace(/[, \u00a0]/g, '');
+    if (grouped)
+        text = (grouped[1] || /-$/.test(text) ? '-' : '') + grouped[2].replace(/[, \u00a0]/g, '');
     if (/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(text)) return Number(text);
     var nums = AFExtractNums(text);
     if (!nums) return null;
@@ -559,6 +591,9 @@ def find_field(doc: pymupdf.Document, n: int, xref: int) -> FormField:
 _STATE_KEYS = ("V", "AS", "F", "DA", "MK", "BS", "RV", "I", "TI")
 
 
+_SETS_FIGURE = re.compile(r"\bevent\.value\s*[-+*/]?=(?!=)|\bAFSimple_Calculate\b")
+
+
 class _Session:
     def __init__(self, doc: pymupdf.Document) -> None:
         self.doc = doc
@@ -669,24 +704,29 @@ class _Session:
         for xref, obj in self.nodes.items():
             if xref != self.typed and self._differs(xref, ("V",)):
                 self._blank_if_broken(obj)
+                if _get(obj, "T").m_internal and _kind(obj) in (TEXT, COMBO, LIST):
+                    _drop_copies(obj)
         self.pdf.m_internal.recalculate = 0
 
     def _calculate_one(self, obj) -> bool:
-        """Work out one total. False when its script failed, which MuPDF does
-        not report: the script is given a last line that leaves a mark."""
+        """Work out one total. False when its script should have set a figure but
+        failed first. MuPDF doesn't report that, so the script is watched. One
+        that fails after setting its figure, or never sets one, does no harm."""
         action = _mupdf.pdf_dict_getp_inheritable(obj, "AA/C")
         original = _get(action, "JS")
         if not original.m_internal:
             return True
         code = _mupdf.pdf_load_stream_or_string_as_utf8(original)
         self.run("var pdfed_done = false;")
-        marked = _mupdf.pdf_new_text_string(code + "\n;pdfed_done = true;")
+        marked = _mupdf.pdf_new_text_string(f"pdfed_watch();\n{code}\n;pdfed_done = true;")
         _mupdf.pdf_dict_puts(action, "JS", marked)
         try:
             _mupdf.pdf_field_event_calculate(self.pdf, obj)
         finally:
             _mupdf.pdf_dict_puts(action, "JS", original)
-        return "true" in self.run("pdfed_done")
+        return "true" in self.run("pdfed_done || pdfed_set") or not _SETS_FIGURE.search(
+            _strip_comments(code)
+        )
 
     def _blank_if_broken(self, obj) -> None:
         value = _get(obj, "V")
@@ -919,7 +959,8 @@ def box_rects(doc: pymupdf.Document, n: int) -> list[tuple]:
     """Where page ``n`` has form boxes that text must not be printed over."""
     if not _has_widgets(doc, n):
         return []
-    return [f.bbox for f in fields_on_page(doc, n) if f.visible]
+    boxes = [f.bbox for f in fields_on_page(doc, n) if f.visible]
+    return [b for b in boxes if b[2] - b[0] >= 1 and b[3] - b[1] >= 1]
 
 
 def empty_signature_rects(doc: pymupdf.Document, n: int) -> list[tuple]:
@@ -1022,7 +1063,9 @@ def _fill_text(doc: pymupdf.Document, target: FormField, raw: str) -> FillResult
         )
     if flags & _TX_FILE:
         raise FieldLocked("This box attaches a file, which this app doesn't support.")
-    if text != target.value:
+    if text == target.typed_value:
+        text = target.value
+    else:
         text = _tidy_entry(session_obj, target.entry, text)
     if target.max_length and len(text) > target.max_length:
         raise EntryRefused(f"This box holds {_count(target.max_length, 'character')} at most.")
@@ -1082,12 +1125,16 @@ def _kids(obj) -> list:
 
 def _drop_copies(obj) -> None:
     """Only the named field holds the value. A box with a copy of its own would
-    go on showing the old one."""
+    go on showing the old one. A value held by the boxes alone moves up."""
     for kid in _items(_get(obj, "Kids")):
-        if not _get(kid, "T").m_internal:
-            if _get(obj, "V").m_internal:
-                _mupdf.pdf_dict_dels(kid, "V")
-            _drop_copies(kid)
+        if _get(kid, "T").m_internal:
+            continue
+        _drop_copies(kid)
+        copy = _get(kid, "V")
+        if copy.m_internal:
+            if not _get(obj, "V").m_internal:
+                _mupdf.pdf_dict_puts(obj, "V", copy)
+            _mupdf.pdf_dict_dels(kid, "V")
 
 
 def _button_script(obj) -> str:
@@ -1113,7 +1160,9 @@ def _fill_combo(doc: pymupdf.Document, target: FormField, value) -> FillResult:
             index, text = matches[0], target.choices[matches[0]].value
         elif text and not target.editable:
             raise EntryRefused("That isn't one of the choices in this list.")
-        elif text and text != target.value:
+        elif text and text == target.typed_value:
+            text = target.value
+        elif text:
             text = _tidy_entry(_raw_object(doc, target), target.entry, text)
     if text == target.value and target.selected == (() if index is None else (index,)):
         return FillResult(False, (), text)

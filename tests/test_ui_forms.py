@@ -723,3 +723,178 @@ def test_a_picture_with_a_pdf_name_is_refused_and_the_app_carries_on(window, tmp
     window.open_path(tmp_path / "scan.pdf")
     assert window._tabs.count() == 1
     assert "isn't a PDF file" in said[0]
+
+
+# --- found when the fixes above were reviewed -------------------------------------
+def shown(window):
+    window.show()
+    QApplication.processEvents()
+    return window.active_view
+
+
+@pytest.fixture
+def combo(window, tmp_path):
+    """Edit mode, a shown window, and a drop-down that also takes typing."""
+    b = FormBuilder(pages=2)
+    b.field(0, (100, 60, 300, 80), "first")
+    b.choice(0, (100, 100, 300, 120), "town", ["Bluff", "Gore"], ff=COMBO | EDIT)
+    b.choice(0, (100, 140, 300, 160), "fixed", ["Bluff", "Gore"])
+    window.open_path(b.save(tmp_path / "combo.pdf"))
+    view = shown(window)
+    view.set_edit_mode(True)
+    press(view, "first")
+    return view
+
+
+def test_unlocking_keeps_what_is_being_typed(window, tmp_path, monkeypatch):
+    path = build(
+        tmp_path,
+        "locked.pdf",
+        encryption=pymupdf.PDF_ENCRYPT_AES_256,
+        owner_pw="own",
+        permissions=pymupdf.PDF_PERM_PRINT | pymupdf.PDF_PERM_FORM,
+    )
+    window.open_path(path)
+    view = window.active_view
+    write(view, "name", "Kiri Example")
+    monkeypatch.setattr("pdfapp.main_window.QInputDialog.getText", lambda *a, **k: ("own", True))
+    assert window._prompt_owner_password(view, "why")
+    assert field(view, "name").value == "Kiri Example"
+
+
+def test_ctrl_delete_never_deletes_the_page_from_a_drop_down(combo):
+    control = Qt.KeyboardModifier.ControlModifier
+    QTest.keyClick(combo.forms.editor, Qt.Key.Key_Tab)
+    assert combo.forms.active.name == "town"
+    QTest.keyClicks(QApplication.focusWidget(), "Kiri Example")
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Home)
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Delete, control)
+    assert (combo.page_count, combo.forms._entry()) == (2, "Example")
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Tab)
+    assert combo.forms.active.name == "fixed"
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Delete, control)
+    assert combo.page_count == 2
+
+
+def test_ctrl_z_takes_back_a_choice_in_a_drop_down_that_takes_typing(combo):
+    control = Qt.KeyboardModifier.ControlModifier
+    QTest.keyClicks(combo.forms.editor, "One")
+    QTest.keyClick(combo.forms.editor, Qt.Key.Key_Tab)
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Down)
+    assert combo.forms._entry() == 0
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Z, control)
+    assert (field(combo, "first").value, field(combo, "town").value) == ("One", "")
+    assert combo.forms.editor is None or combo.forms._entry() == ""
+
+
+def test_ctrl_z_takes_back_typing_in_a_drop_down_first(combo):
+    QTest.keyClick(combo.forms.editor, Qt.Key.Key_Tab)
+    QTest.keyClicks(QApplication.focusWidget(), "Kiri")
+    QTest.keyClick(combo.forms.editor.lineEdit(), Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert combo.forms._entry() == ""
+
+
+@pytest.mark.parametrize("how", ["box", "area"])
+def test_no_signing_after_a_refused_last_entry(window, tmp_path, how):
+    b = FormBuilder(pages=1)
+    b.field(0, (100, 60, 300, 80), "qty", scripts=NUMBER)
+    b.field(0, (100, 200, 300, 240), "sig", ft="Sig")
+    window.open_path(b.save(tmp_path / "sign.pdf"))
+    view = window.active_view
+    asked = []
+    view.signatureBoxClicked.connect(lambda *a: asked.append(a))
+    view.signatureRectSelected.connect(lambda *a: asked.append(a))
+
+    def attempt():
+        if how == "box":
+            press(view, "sig")
+        else:
+            view._canvas.backgroundPressed.emit()
+            view._on_sign_rect_selected(*view._page_point_to_scene(100, 300, 0), 400, 500)
+
+    write(view, "qty", "12 boxes")
+    attempt()
+    assert not asked and not view.forms.note.isHidden()
+    attempt()
+    assert len(asked) == 1, "the entry is gone now, so signing may go on"
+
+
+def test_a_refused_entry_is_noticed_beside_an_open_comment(window, monkeypatch):
+    view = window.active_view
+    write(view, "qty", "12 boxes")
+    view._open_comment_editor(0, 320, 500, None)
+    assert view.forms.editor is None and view.forms.refusal
+    # The same with both open, however that came about.
+    view.forms.open(field(view, "qty"))
+    QTest.keyClicks(view.forms.editor, "12 boxes")
+    view._para_editor.setPlainText("a note")
+    printed = []
+    monkeypatch.setattr("pdfapp.main_window.PrintDialog", lambda *a: printed.append(a))
+    assert not view.commit_open_editor()
+    assert "numbers only" in view.forms.refusal
+    assert len(view.document.comments(0)) == 1, "the comment is kept"
+
+
+def test_undo_of_an_entry_that_changed_nothing_leaves_the_one_before(window):
+    view = window.active_view
+    write(view, "name", "First")
+    write(view, "qty", "1200")
+    write(view, "qty", "1,200")
+    assert view.forms.has_unsaved_entry
+    window._undo_action.trigger()
+    assert field(view, "qty").value == "1200"
+    window._undo_action.trigger()
+    assert (field(view, "name").value, field(view, "qty").value) == ("First", "")
+
+
+def test_nothing_looks_unsaved_after_a_refused_entry(window):
+    view = window.active_view
+    write(view, "qty", "12 boxes")
+    assert window._undo_action.isEnabled()
+    press(view, "name")
+    assert not window._undo_action.isEnabled()
+    assert "*" not in window.windowTitle()
+
+
+def test_find_next_goes_on_after_an_entry_stored_with_enter(open_view):
+    view = open_view()
+    view.open_search()
+    view._search_bar._query.setText("PAGE-BODY")
+    view.run_search()
+    write(view, "name", "Kiri")
+    key(view, Qt.Key.Key_Return)
+    assert view._search_index == -1
+    view._step_match(1)
+    assert (view._search_index, view.current_page) == (1, 1)
+    view._search_bar._query.setText("PAGE")
+    view._step_match(1)
+    assert view._search_index == 0, "a new search starts at the beginning"
+
+
+def test_searching_while_typing_shows_its_hit(open_view):
+    view = open_view()
+    view.open_search()
+    write(view, "name", "Kiri")
+    view._search_bar._query.setText("PAGE-BODY-1")
+    view.run_search()
+    assert (len(view._search_hits), view._search_index, view.current_page) == (1, 0, 1)
+    assert field(view, "name").value == "Kiri"
+
+
+def test_extracted_text_includes_what_is_being_typed(window):
+    view = window.active_view
+    write(view, "name", "Kiri")
+    window.extract_text()
+    assert "Kiri" in window._run_extraction(view, "all")
+
+
+def test_opening_a_drop_down_warns_about_nothing(open_view):
+    from PySide6.QtCore import qInstallMessageHandler
+
+    view, messages = open_view(), []
+    before = qInstallMessageHandler(lambda _kind, _where, text: messages.append(text))
+    try:
+        press(view, "often")
+    finally:
+        qInstallMessageHandler(before)
+    assert not messages

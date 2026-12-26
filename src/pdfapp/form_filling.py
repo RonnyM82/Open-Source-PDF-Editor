@@ -241,7 +241,9 @@ class FormFiller(QObject):
         if item is None:
             return False
         if self.can_sign(item):
-            if self._view.document.permissions.can_modify:
+            if self.refusal:
+                pass  # this click left an entry behind: its note comes first
+            elif self._view.document.permissions.can_modify:
                 self._view.signatureBoxClicked.emit(n, item.name)
             else:  # the same rule as the Sign menu
                 self.say(NO_SIGNING_NOTE, item)
@@ -342,7 +344,8 @@ class FormFiller(QObject):
     def _make_drop_down(self, item: FormField, parent: QWidget) -> _DropDown:
         combo = _DropDown(parent)
         combo.setEditable(item.editable)
-        combo.setCompleter(None)  # it would turn "1" into "10" on leaving
+        if item.editable:
+            combo.setCompleter(None)  # it would turn "1" into "10" on leaving
         combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         combo.addItems([c.label for c in item.choices])
         combo.setCurrentIndex(item.selected[0] if item.selected else -1)
@@ -440,6 +443,8 @@ class FormFiller(QObject):
         ok = self.accept()
         self.refusal = "" if ok else self.note.text()
         self.close()
+        if not ok:
+            self._view.stateChanged.emit()  # nothing is unsaved any more
         return ok
 
     def _toggle(self) -> None:
@@ -531,13 +536,15 @@ class FormFiller(QObject):
         if event.type() == QEvent.Type.ShortcutOverride and self._is_undo_key(event):
             # A text box claims these keys even with nothing typed to undo. A box
             # is nearly always open here, so the document would never get them.
-            if self.editor is not None and not self.has_unsaved_entry:
+            # A choice made with the arrow keys leaves the box nothing to undo.
+            line = self.editor.lineEdit() if isinstance(self.editor, QComboBox) else None
+            choice = isinstance(self.editor, QComboBox) and not (line and line.isUndoAvailable())
+            if self.editor is not None and (choice or not self.has_unsaved_entry):
                 event.ignore()
                 return True
             return False
         if event.type() == QEvent.Type.ShortcutOverride:
-            typing = isinstance(watched, QLineEdit | QPlainTextEdit)
-            if typing and event.matches(QKeySequence.StandardKey.DeleteEndOfWord):
+            if self.editor is not None and event.matches(QKeySequence.StandardKey.DeleteEndOfWord):
                 event.accept()  # in Edit mode these keys delete the PAGE
                 return True
             return False

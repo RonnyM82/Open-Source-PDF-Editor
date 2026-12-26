@@ -375,6 +375,25 @@ main ones in form filling:
 - **Boxes stored inside the page instead of as separate objects** cannot be filled
   reliably, so the app says so. No such form has been seen outside our own tests.
 
+Two more reviewers then tried to break those fixes, and found 21 smaller faults.
+Three were caused by the fixes. All are fixed, with tests in
+`tests/test_form_recheck.py` and at the end of `tests/test_ui_forms.py`. These are
+the ones worth knowing about:
+
+- **A read-only box is blanked only when its script should have set a figure and
+  failed before doing so.** The first version of this rule also wiped a figure the
+  script had already worked out, and boxes that aren't totals.
+- **Some forms keep a field's value on its boxes and not on the field.** A new entry
+  there was reported as saved but the old one stayed. The value now moves up to the
+  field, and every box shows the new one. This covers totals as well.
+- **In a plain box, "(500)" and "500-" count as minus 500 in a total.** Acrobat reads
+  "(500)" as plus 500. We chose what the writer means. Boxes set up for numbers refuse
+  that spelling, so this only affects forms that add up plain text boxes.
+- **Unlocking a document closed the open box and lost its entry.** The entry is now
+  stored first.
+- **Signing could still go ahead after a refused last entry** when it was started by
+  clicking the signature box or drawing an area. That click now only shows the reason.
+
 ## 5. Signing
 
 The rule for the first version is fill first and sign last.

@@ -396,6 +396,7 @@ class DocumentView(QWidget):
         self._search_bar.closeRequested.connect(self.close_search)
         self._search_bar.ocrRequested.connect(self.search_with_ocr)
         self._search_hits: list = []
+        self._search_place = -1  # the last hit, once a change has dropped the hits
         self._search_index = -1
         # SR4: per-view, per-session opt-in to OCR-backed search. Reset when
         # a bulk run is cancelled — a partial index must never claim
@@ -800,10 +801,12 @@ class DocumentView(QWidget):
         """
         self._search_hits = []
         self._search_index = -1
+        self._search_place = -1
         self._search_bar.set_status("")
         self._canvas.clear_search_hits()
 
     def _on_search_query_changed(self, _text: str) -> None:
+        self._search_place = -1
         self._search_timer.start()
 
     def run_search(self) -> None:
@@ -818,6 +821,7 @@ class DocumentView(QWidget):
         exactly one source, so a stable page-index sort keeps reading order.
         """
         self._search_timer.stop()
+        self.forms.leave()  # storing a form entry later would drop the hits
         query = self._search_bar.query()
         if not query.strip():
             self.clear_search_results()
@@ -922,8 +926,8 @@ class DocumentView(QWidget):
         self._step_match(-1)
 
     def _step_match(self, delta: int) -> None:
-        at = self._search_index
         self.forms.leave()  # storing a form entry drops the hits
+        at = self._search_index if self._search_index >= 0 else self._search_place
         # Enter with a pending debounce (or before any run) searches NOW —
         # landing on the first hit IS the step the user asked for.
         if self._search_timer.isActive() or (
@@ -1101,11 +1105,14 @@ class DocumentView(QWidget):
         used mid-edit), so this is how an open edit is applied when the user
         clicks the page or starts another edit.
         """
+        ok = self.forms.leave()
+        refusal = self.forms.refusal
         if self._editor.is_editing:
             self._editor.commit()
         elif self._para_editor.is_editing:
             self._para_editor.commit()
-        return self.forms.leave()
+        self.forms.refusal = refusal  # storing the text asked the form again
+        return ok
 
     def commit_open_editor(self) -> bool:
         """Take in whatever is still being typed, before printing, signing or
@@ -1114,7 +1121,9 @@ class DocumentView(QWidget):
 
     def undo(self) -> None:
         """Undo, counting a form entry still being typed as the last change."""
-        if self.forms.leave():
+        typing, at = self.forms.has_unsaved_entry, self._undo_stack.index()
+        stored = self.forms.leave()
+        if stored and not (typing and self._undo_stack.index() == at):
             self._undo_stack.undo()
 
     def redo(self) -> None:
@@ -1922,6 +1931,9 @@ class DocumentView(QWidget):
         bx, by = self._scene_point_to_page(sx1, sy1, n)
         x0, x1 = sorted((ax, bx))
         y0, y1 = sorted((ay, by))
+        if self.forms.refusal:
+            self.editWarning.emit(self.forms.refusal)
+            return  # the press left an entry behind that the form refused
         if (x1 - x0) < 12.0 or (y1 - y0) < 12.0:
             self.editWarning.emit("Drag a rectangle where the signature should appear.")
             return
@@ -2263,6 +2275,7 @@ class DocumentView(QWidget):
     def _open_comment_editor(
         self, n: int, px: float, py: float, callout_target: tuple[float, float] | None
     ) -> None:
+        self.forms.leave()  # the right-click menu leaves a form box open
         rect = self._comment_rect_at(n, px, py)
         self._pending_comment = (n, rect, callout_target)
         scene_rect = page_coords.page_rect_to_scene(
@@ -4207,7 +4220,9 @@ class DocumentView(QWidget):
         self._clear_selection()  # the selected object may no longer exist
         self._clear_text_selection()  # its (line, word) positions may be stale
         self._text_lines = None  # content changed — rebuild the line cache
+        place = self._search_index if self._search_index >= 0 else self._search_place
         self.clear_search_results()  # hit rects describe pre-mutation content
+        self._search_place = place  # Find next goes on from here
         self._current_page = min(self._current_page, self._doc.page_count - 1)
         self.forms.changed()
         if kind in ("page", "pages"):

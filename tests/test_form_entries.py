@@ -72,7 +72,7 @@ def test_a_stored_value_filled_in_again_stays_the_same(tmp_path):
         assert _field(doc, "a").value == "0.125"
         assert not _fill(doc, "a", "0.125").changed
     with _one(tmp_path, COMMA, value="12.345") as doc:
-        assert not _fill(doc, "a", "12.345").changed
+        assert not _fill(doc, "a", _field(doc, "a").typed_value).changed
 
 
 def test_a_range_applies_to_a_decimal_comma(tmp_path):

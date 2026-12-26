@@ -98,9 +98,15 @@ def page_words(
         x, y = (w.bbox[0] + w.bbox[2]) / 2, (w.bbox[1] + w.bbox[3]) / 2
         return any(r[0] <= x <= r[2] and r[1] <= y <= r[3] for r in rects)
 
-    tags = forms.empty_signature_rects(doc, page_index)
+    boxes = forms.empty_signature_rects(doc, page_index)
+    tags = [w for w in words if w.text == "SIGN" and inside(w, boxes)]
+    if tags:  # the page may print that word there itself
+        drawing = doc[page_index].get_displaylist(annots=0)
+        printed = pymupdf.TextPage(drawing.get_textpage()).extractWORDS()
+        own = {tuple(round(v, 1) for v in row[:4]) for row in printed}
+        tags = [w for w in tags if tuple(round(v, 1) for v in w.bbox) not in own]
     notes = [] if include_comments else comments_module.comment_rects(doc, page_index)
-    return [w for w in words if not inside(w, notes) and not (w.text == "SIGN" and inside(w, tags))]
+    return [w for w in words if not inside(w, notes) and w not in tags]
 
 
 def has_text_layer(doc: pymupdf.Document, page_index: int) -> bool:

@@ -2401,8 +2401,8 @@ class MainWindow(QMainWindow):
         from pdfapp.extract_support import build_extract_dialog
 
         view = self.active_view
-        if view is None:
-            return None
+        if view is None or not view.commit_open_editor():
+            return None  # never leave out what was typed last
         title = f"Extracted text — {self._tabs.tabText(self._tabs.currentIndex())}"
         dialog = build_extract_dialog(self, title, lambda scope: self._run_extraction(view, scope))
         if self.isVisible():
@@ -2544,6 +2544,7 @@ class MainWindow(QMainWindow):
             )
             if not ok:
                 return False
+            view.commit_open_editor()  # refreshing the form closes its open box
             if view.document.unlock(pw):
                 view.forms.changed()  # it may be filled in now
                 view.forms.refresh()
