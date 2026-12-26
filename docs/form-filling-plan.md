@@ -1,0 +1,362 @@
+# Form filling
+
+Status: **APPROVED. F1 is done** (2026-12-26, for version 0.12.1). Nothing else
+has been built. Scott's three decisions are in section 8. The next step is F2.
+
+This plan covers filling in the fields of an existing PDF form: text boxes, tick
+boxes, radio buttons, drop-downs and the totals a form works out for itself. It
+also covers three faults in the released app that damage forms today, and the
+component updates that affect this work.
+
+The facts come from three research passes and a fourth pass that tried to
+disprove them, all run on 2026-12-26. Two sample forms were used, and both stay
+out of the repo:
+
+- **The tax form** is Inland Revenue's IR330. It has 4 pages and 17 fields,
+  including a signature box and a reset button.
+- **The loan form** is a home loan top up application. It has 7 pages and 313
+  fields, drawn as 376 separate boxes and buttons because each radio button in
+  a group is drawn separately.
+
+## 1. Fix first: the app damages forms today
+
+**These three faults are fixed (F1, 2026-12-26).** The rest of this section
+describes them as they were in version 0.12.0. "What F1 did" at the end of the
+section records the fix and what was learned.
+
+| Command | What goes wrong | Checked |
+|---|---|---|
+| Extract page | The document still open in the app loses its form definition. If it is then saved, the saved file still shows the boxes, but it is no longer a working form. | Reproduced through the app's own code on both samples. The loan form went from 313 fields to 0. |
+| Reorder pages | The document loses its form definition in the same way. | Reproduced through the app's own code on both samples. |
+| Split | Only the first output file that contains fields keeps them. | Reproduced twice in research. Splitting the loan form into single pages gave 53, 0, 0, 0, 0, 0 and 0 fields. The original pages have 53, 102, 92, 66, 59, 1 and 3. |
+
+Delete, insert and merge keep forms working. When two forms use the same field
+name, the second copy is renamed.
+
+The cause of the Extract page and Split faults is in PyMuPDF 1.28.0, and version
+2.3 fixes both. Version 2.3 does not fix Reorder. All three can be fixed in
+`src/pdfcore/pages.py` without an upgrade:
+
+- **Extract** should copy from a separate, temporary copy of the document, so
+  the open one is never touched. It must also keep the fields of every page when
+  several pages are extracted.
+- **Split** should open the source file again for each output file.
+- **Reorder** should read the form definition before the pages are rearranged
+  and put it back afterwards. The box registry is already preserved this way in
+  the same function. Research confirmed that putting it back restores the form
+  and its totals.
+
+### What F1 did
+
+Reorder works as planned. It also puts back the form's shared scripts, which
+were being lost in the same way and which totals can depend on.
+
+Extract and Split use a separate copy, as planned, but they no longer use
+PyMuPDF's page copier (`insert_pdf`) for forms. They cut the copy down to the
+wanted pages and keep the original form objects. The planned approach passed on
+field counts, but testing found three more faults in the page copier:
+
+- When one field appears on several pages, the output file also contained the
+  whole of the pages that were not selected. They were hidden, but their content
+  was still in the file.
+- When the pages were copied one at a time, a field shared between them was
+  renamed on the later page.
+- The order in which totals are calculated was not kept. Splitting the loan form
+  changed it on page 5, which has 18 of the 21 totals.
+
+Documents without a form still use the page copier, exactly as before.
+
+`tests/test_form_pages.py` saves and reopens a generated form after every
+command. It also covers password protection, undo and redo. Both sample forms
+kept every field, value and calculation order through all three commands. The
+checks read the files with PyMuPDF. Nothing was opened in Acrobat.
+
+F1 also turned up these points:
+
+- **PyMuPDF garbles a protected document if it is asked for an unprotected
+  copy.** The next protected save of the open document then has unreadable field
+  names and values. Any copy of an open document must keep its protection and be
+  unlocked with the password, as undo snapshots already do.
+- **Signing has this fault today, and it is not fixed.** Signing a protected
+  form and then saving the original document garbles the original's field names
+  and values. This was reproduced through the app's own code. The cause is the
+  unprotected copy made in `save_signed` in `src/pdfcore/document.py`. It should
+  be fixed before F7 at the latest.
+- Split still refuses a file that needs a password to open, as it did before.
+- Insert and Merge still use the page copier. They were not changed or
+  re-tested against the three extra faults above.
+
+## 2. What the first version does
+
+1. Fields can be filled as soon as a document opens. Edit mode is not needed.
+   Fillable fields get a light tint so they are easy to see.
+2. Clicking a text field opens an editor in place. Tab accepts the entry and
+   moves to the next field, and Shift+Tab moves back. Enter accepts the entry in
+   a single-line field and starts a new line in a multi-line one. Esc cancels.
+   Clicking away accepts.
+3. One click changes a tick box or radio button. A drop-down opens its list.
+4. Totals update when a field is accepted.
+5. Each accepted field is one undo step, including any totals it changed.
+6. A refused entry keeps the old value, and the app says why in plain words, such
+   as "This box takes numbers only".
+7. A form's own reset button works, after a confirmation, as one undo step.
+8. Printing includes the filled values and leaves out anything the form marks as
+   not for printing, such as the reset button.
+
+These are left out of the first version:
+
+- Creating or redesigning form fields.
+- Filling a form that somebody has already signed. Section 5 gives the reason.
+- Buttons that send the form somewhere or open a program. The app says it does
+  not support them.
+- XFA forms, an older Adobe format. The app detects them and says the form needs
+  Acrobat.
+- Importing or exporting form data.
+
+## 3. Facts the design stands on
+
+### Totals
+
+- PyMuPDF 1.28.0 can already work out the totals. MuPDF, the engine inside it,
+  includes a script engine that is switched off by default. With it on, all 21
+  totals on the loan form were correct after saving and reopening.
+- PyMuPDF 2.3 adds its own command for this, `recalculate_form()`. It must not
+  be used. On the loan form it fails with an error after removing the displayed
+  text of every total.
+- MuPDF's own helper scripts have three faults that users would hit:
+  - A number field cannot be cleared once it is filled. Standard date fields
+    have the same fault.
+  - A typed thousands comma is refused.
+  - A drop-down left on "Choose..." makes the total that depends on it save as
+    the text "NaN". This happened to 18 of the 21 totals on the loan form.
+- A short replacement script fixed the clearing and "NaN" faults in testing. It
+  does not yet cover date fields. Commas need to be removed by the app before
+  the value is stored.
+- A blank counts as zero in totals. PDF.js (used by Firefox) and PDFium (used by
+  Chrome) do the same, so the app should not change it.
+- MuPDF does not round totals before storing them. One total was stored as
+  59.849999999999997 and displayed as 59.85. Totals that land on exactly half a
+  cent may differ from Acrobat. That has not been compared.
+- A script that never ends was stopped in about 0.05 seconds. Only one hostile
+  script was tried, so this was not a security review.
+
+### Writing values
+
+- PyMuPDF's usual method, setting `widget.field_value` and calling
+  `widget.update()`, must not be used. It cannot clear a text field, it does not
+  run the form's rules, and it rewrites border and font settings that have
+  nothing to do with the value.
+- The lower-level MuPDF calls work and are the ones to build on. They are
+  `pdf_set_text_field_value`, `pdf_toggle_widget`, `pdf_calculate_form`,
+  `pdf_update_page` and `pdf_reset_form`.
+- Those calls do not check anything. They will write to a read-only field, go
+  past a field's maximum length, and ignore a document's permissions. The app has
+  to do those checks.
+- The stored value and the displayed text are different things. A field can
+  store 12.5 and display 12.50. The editor must open with the stored value.
+- Some drop-downs store a different value from the one they show. "Weekly" on the
+  loan form stores 4.333333. These need a two-step write, which was tested and
+  gave correct totals.
+- Form scripts have to be running whenever a field is filled. Three date fields
+  on the loan form are marked "do not print" until their own script clears that
+  mark. If scripts are off, the filled date could be missing from the printout.
+
+### Tab order
+
+Both samples ask for Tab to follow the order in which the fields are stored.
+That order differs from top-to-bottom for most fields on the two loan form pages
+that were compared. The app should follow stored order, and sort by position only
+when a page asks for row or column order.
+
+### Māori text
+
+PyMuPDF 1.28.0 draws a value containing macrons, such as "Māori", too low in its
+box, so the bottom is cut off. The stored value is correct. Version 2.3 draws it
+properly. The fix is probably in version 2.0 onwards, but versions 2.0 to 2.2
+have not been run. The app should not release form filling for New Zealand forms
+with this fault in it.
+
+### How the app treats fields today
+
+- The text editor sees a filled value as ordinary page text. Editing it prints a
+  second copy and leaves the field as it was.
+- Undo snapshots, page coordinates and rotated pages already work with form
+  fields.
+- Printing already draws fields, but it also prints the ones marked "do not
+  print".
+
+## 4. Design
+
+### Engine: a new `src/pdfcore/forms.py`
+
+This module holds all the form logic and never imports Qt. It provides:
+
+- A list of the fields on a page, with each field's type, stored value, box,
+  choices, maximum length, and whether it is read-only or required.
+- One function that fills a field. It checks the entry, stores it, recalculates
+  the totals, redraws what changed, and returns the list of affected pages. If
+  the form refuses the entry, it says so.
+- A function that resets the form.
+- The replacement script for MuPDF's faults, kept as one constant.
+
+Scripts are switched on only when the first field is filled, never just because
+a file was opened. Undo, redo and save reopen the document, which switches them
+off again, so the fill function must make sure they are on every time.
+
+The fill function must never save "NaN" into a form.
+
+### Screen: `src/pdfapp`
+
+- Editors float over the page, using the same pattern as the existing text
+  editors. They are new widgets because Enter and Tab behave differently here.
+- Qt has its own PDF module, but it has no form support and did not draw the
+  filled values in testing. It is not used.
+- Clicks on a field go to the form editor in both Markup mode and Edit mode. The
+  text editor ignores anything inside a field's box, as it already does for
+  comments. Search, copy and Extract Text still include filled values.
+- Every fill goes through the existing undo stack. All affected pages are
+  redrawn, because a total can be on a different page from the field that
+  changed it.
+- Filling depends on the document's "form filling" permission and not on its
+  "editing" permission. A protected form can allow filling alone.
+- When printing, fields marked "do not print" are hidden for the print and then
+  put back, as comments are today.
+
+## 5. Signing
+
+The rule for the first version is fill first and sign last.
+
+- The app's normal save rewrites the whole file, which always breaks an existing
+  signature. Keeping one valid would need a separate way of saving.
+- Even with that, the signature checker the app uses (pyHanko) reports tampering
+  when a radio button or a total changes after signing. With form scripts on, it
+  reports tampering for any change at all.
+- Certain signatures also forbid some or all later changes.
+
+So when a form already holds a signature, its fields stay locked and the app
+explains why. An empty signature box does not count as a signature.
+
+The existing signing code can already sign into a form's own empty signature
+box. It was tested on a flattened copy of the filled tax form, which is what the
+app's signing already produces, and the signature checked as valid. The main
+work is on the screen: clicking the box would open the existing Sign window. One
+small engine change is needed so that a signature image can be used there.
+
+## 6. Component updates
+
+The full test suite was run in a separate copy of the project. There are 1,386
+tests. One fails before any update, and the project notes already put that down
+to a sample file that was changed locally.
+
+| Set | Passed | Skipped | Failed |
+|---|---|---|---|
+| Current versions | 1381 | 4 | 1 |
+| Low-risk set | 1381 | 4 | 1 |
+| PyMuPDF 2.3 only | 1377 | 4 | 5 |
+| Newest version of everything | 1377 | 4 | 5 |
+
+### The low-risk set
+
+| Component | From | To | Reason |
+|---|---|---|---|
+| Pillow | 12.3.0 | 13.0.0 | Fixes about 40 published security problems. The app is only exposed through image files a user picks. |
+| pyHanko | 0.35.2 | 0.38.2 | Handles tampered signed files more strictly. Its version range in `pyproject.toml` must change. It adds the aiohttp package, which must go in NOTICE. |
+| cryptography | 49.0.0 | 51.0.1 | Brings a newer OpenSSL. It reads certificates more strictly, so try the real signing certificate once. |
+| PySide6 | 6.11.1 | 6.11.3 | Fixes security problems and a crash. |
+| PyInstaller | 6.21.0 | 6.22.3 | Routine update. The packaged app built and ran. |
+| pytest | 9.1.1 | 9.2.0 | Routine update. |
+
+The packages these bring with them (lxml, urllib3, certifi and
+pyhanko-certvalidator) move at the same time. The tested set also included
+PyMuPDF 1.28.2, which fixes none of the faults in this plan, so PyMuPDF can stay
+at 1.28.0 until F3.
+
+The next release should also be built on Python 3.13.17, because the installed
+3.13.3 is well behind on security fixes. Nothing has been tested on 3.13.17 yet.
+
+Three updates should wait. PySide6 6.12.1 passes the tests but offers this app
+nothing yet. Ruff 0.17.8 would fail the format check on an existing document.
+Tesseract 5.5.6 needs changes to the packaging script, so it is a separate job.
+
+### PyMuPDF 2.x
+
+There are two strong reasons to move from 1.28.0. It fixes the macron fault. It
+also fixes a fault where deleting text can leave the text in the file, slightly
+moved, although the app reports it as deleted. That one affects text drawn in a
+particular way, and it matters if somebody deletes something confidential.
+
+Version 2.3 has costs:
+
+- It adds about 85 MB to the packaged app.
+- It can cut one paragraph into two when a very small character sits in the
+  line. PyMuPDF has closed that report as "not planned". The sample files are
+  not affected.
+- Moving a stretched square image changes its shape, which needs a code fix.
+- Four tests fail. Two need a one-line change in `comments.py`, and two need new
+  expected values or a different test image.
+
+Version 2.2 may suit the app better. The paragraph fault reportedly does not
+affect it. What it lacks is the fix for Extract and Split, which section 1 fixes
+in our own code. **Nobody has run 2.2 yet**, so F3 tests both before choosing.
+
+## 7. Milestones
+
+Each milestone is a separate change with its own tests, committed when green.
+
+| Code | What gets done | Finished when |
+|---|---|---|
+| F1 (done 2026-12-26) | Fix Extract, Split and Reorder. | Tests save and reopen a generated form after each command, and every field is still there, both in the output and in the open document. |
+| F2 | Install the low-risk updates and Python 3.13.17. | The full suite matches the current result, the packaged app passes its checks, and signing works with the real certificate. |
+| F3 | Compare PyMuPDF 2.2 and 2.3, then upgrade to the better one. | Macrons draw correctly, deleted text is really gone, stretched images keep their shape, the full suite passes and the packaged size is recorded. |
+| F4 | Build the form engine, `forms.py`. | Every field type fills, clears, saves and reopens correctly. All 21 loan form totals are right, including with drop-downs left unchosen. |
+| F5 | Check files filled by the engine in Acrobat Reader and a browser. | Values, totals, dates and macrons look right in both. Any differences are recorded here before the screen work starts. |
+| F6 | Build the screen work: clicking, typing, Tab, undo, permissions and printing. | Both samples can be filled from start to finish using only the keyboard and mouse. |
+| F7 | Add click-to-sign on an empty signature box. | The tax form can be filled and signed in its own box, and the signature checks as valid. |
+| F8 | Update the README, web page, NOTICE and in-app help. Then Scott does a hands-on pass. | Scott has filled both samples in a packaged build. |
+
+F1 does not depend on anything else and is worth releasing on its own. F4 can
+start before F3 is settled, because the low-level calls and the replacement
+script worked on both 1.28.0 and 2.3. Form filling should not be released until
+the macron fault is fixed.
+
+If neither 2.2 nor 2.3 is acceptable, the fallback is to stay on 1.28.0 and have
+the app draw values with macrons itself. That has not been tried.
+
+### Tests
+
+The two sample forms are not in the repo, so tests that use them must skip when
+they are missing. The main tests need generated forms that include:
+
+- a text, comb, multi-line, tick box, radio and drop-down field
+- a drop-down whose stored value differs from the one it shows
+- a sum and a product, with some of their fields blank or unchosen
+- a number field and a date field that get cleared
+- a value containing macrons
+- read-only, required and "do not print" fields
+- a document that allows form filling but not editing
+
+## 8. Decisions
+
+Scott made these decisions on 2026-12-26.
+
+1. **F1 is released on its own, ahead of the rest.** People can lose a working
+   form today without any warning.
+2. **A larger download is acceptable for the PyMuPDF upgrade.** Version 2.3 adds
+   about 85 MB to the installed app. F3 still compares 2.2 with 2.3, because size
+   is not the only difference between them.
+3. **Click-to-sign is in the first release of form filling.** The signing code
+   already supports signing into a form's own empty box.
+
+## 9. What is still not known
+
+- Nothing filled this way has been opened in Acrobat, Foxit or a browser. F5
+  covers Acrobat Reader and a browser.
+- The Tab, Enter and Esc behaviour in section 2 is based on search extracts of
+  Adobe's help. The help page itself could not be opened.
+- List boxes, fields that allow several choices, and radio buttons that switch
+  together have not been tested, because neither sample has them.
+- Day-first dates such as 26/12/2026 have not been tested in standard date
+  fields. The loan form uses its own date script instead.
+- The tax form's signature can no longer be checked if anything is added to the
+  file after signing. The app reports "could not be checked", which is accurate.
+  Updating pyHanko does not change this.

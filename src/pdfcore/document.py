@@ -365,7 +365,7 @@ class PdfDocument:
 
     def extract_pages(self, page_nos: Iterable[int], out: str | Path) -> None:
         """Export pages from the current in-memory state to a new PDF."""
-        pages.extract(self._doc, page_nos, out)
+        pages.extract(self._doc, page_nos, out, password=self._password)
 
     # --- persistence ----------------------------------------------------
     def save(self, path: str | Path) -> None:
