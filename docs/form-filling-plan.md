@@ -1,8 +1,8 @@
 # Form filling
 
 Status: **APPROVED. F1 is done** and released as version 0.12.1 (2026-12-26). **F2 and F3
-are done** and built together as version 0.12.4, on the branch `feat/pymupdf-2`. They are
-not merged or published. Scott will try the 0.12.4 build first, including signing with his
+are done** and built together as version 0.12.4, and merged to main. They are
+not published. Scott will try the 0.12.4 build first, including signing with his
 real certificate. **Version 0.12.3 was never published on its own.** Its changes (F2) ship
 in 0.12.4. No form filling has been built. Scott's three decisions are in section 8. The
 next step after the release is F4.
@@ -495,7 +495,7 @@ Each milestone is a separate change with its own tests, committed when green.
 |---|---|---|
 | F1 (done 2026-12-26) | Fix Extract, Split and Reorder. | Tests save and reopen a generated form after each command, and every field is still there, both in the output and in the open document. |
 | F2 (built 2026-12-26, ships in 0.12.4 after Scott's check) | Install the low-risk updates and Python 3.13.17. | The full suite matches the current result, the packaged app passes its checks, and signing works with the real certificate. |
-| F3 (done 2026-12-26, ships in 0.12.4, not merged) | Compare PyMuPDF 2.2 and 2.3, then upgrade to the better one. | Macrons draw correctly, deleted text is really gone, stretched images keep their shape, the full suite passes and the packaged size is recorded. |
+| F3 (done 2026-12-26, ships in 0.12.4) | Compare PyMuPDF 2.2 and 2.3, then upgrade to the better one. | Macrons draw correctly, deleted text is really gone, stretched images keep their shape, the full suite passes and the packaged size is recorded. |
 | F4 | Build the form engine, `forms.py`. | Every field type fills, clears, saves and reopens correctly. All 21 loan form totals are right, including with drop-downs left unchosen. |
 | F5 | Check files filled by the engine in Acrobat Reader and a browser. | Values, totals, dates and macrons look right in both. Any differences are recorded here before the screen work starts. |
 | F6 | Build the screen work: clicking, typing, Tab, undo, permissions and printing. | Both samples can be filled from start to finish using only the keyboard and mouse. |

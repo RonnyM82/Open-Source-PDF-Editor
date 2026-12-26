@@ -56,7 +56,8 @@ carries the author (Acrobat shows Title as the comment's author), and
 creation/modification dates ride the standard info keys.
 
 Comment text must never leak into the editing/extraction surfaces —
-``comment_rects`` feeds the exclusion filters (extract_spans, textsource).
+``comment_rects`` feeds the exclusion filters (extract_spans, textsource), and
+whatever edits or re-draws page text reads it via ``rawdict_without_comments``.
 """
 
 from __future__ import annotations
@@ -65,6 +66,7 @@ import re
 from dataclasses import dataclass
 
 import pymupdf
+from pymupdf import mupdf
 
 SUBJECT = "PDFEditorComment"
 
@@ -413,6 +415,51 @@ def comment_rects(
 ) -> list[tuple[float, float, float, float]]:
     """Comment box rects — the exclusion regions for text extraction."""
     return [c.rect for c in comments_on_page(doc, page_index)]
+
+
+def rawdict_without_comments(page: pymupdf.Page) -> dict:
+    """``page.get_text("rawdict")`` as if our comments were not there.
+
+    For everything that edits or re-draws page text. The plain extraction
+    includes comment text, and a redaction that touches a comment deletes it,
+    so its letters looked like damaged page text and were drawn into the page
+    (issue #9). It also runs a comment on from a page line sharing its
+    baseline, as one line or even one span, which no filtering afterwards can
+    undo. Deciding by position would be wrong too: page text under a comment
+    still needs protecting.
+
+    Only OUR comments are left out, because only they are re-created after a
+    redaction (:func:`guard`); any other annotation is read as before.
+    """
+    ours = {annot.xref for annot in page.annots() if _is_comment(annot)}
+    if not ours:
+        return page.get_text("rawdict")
+    rotation = page.rotation
+    if rotation:  # as Page.get_textpage does: text is read unrotated
+        page.set_rotation(0)
+    try:
+        native = page.this
+        if isinstance(native, mupdf.PdfPage):
+            pdf_page, native = native, native.super()
+        else:
+            pdf_page = mupdf.pdf_page_from_fz_page(native)
+        text_page = mupdf.FzStextPage(mupdf.fz_bound_page(native))
+        options = mupdf.FzStextOptions()
+        options.flags = pymupdf.TEXTFLAGS_RAWDICT
+        device = mupdf.fz_new_stext_device(text_page, options)
+        matrix, cookie = mupdf.FzMatrix(), mupdf.FzCookie()
+        mupdf.fz_run_page_contents(native, device, matrix, cookie)
+        annot = mupdf.pdf_first_annot(pdf_page)
+        while annot.m_internal:
+            if mupdf.pdf_to_num(mupdf.pdf_annot_obj(annot)) not in ours:
+                mupdf.pdf_run_annot(annot, device, matrix, cookie)
+            annot = mupdf.pdf_next_annot(annot)
+        mupdf.fz_run_page_widgets(native, device, matrix, cookie)
+        mupdf.fz_close_device(device)
+    finally:
+        if rotation:
+            page.set_rotation(rotation)
+    return pymupdf.TextPage(text_page).extractRAWDICT()
 
 
 def comment_at(doc: pymupdf.Document, page_index: int, px: float, py: float) -> CommentInfo | None:

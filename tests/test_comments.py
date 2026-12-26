@@ -7,7 +7,7 @@ from __future__ import annotations
 import pymupdf
 import pytest
 
-from pdfcore.comments import _BORDER_W, _PAD
+from pdfcore.comments import _BORDER_W, _PAD, rawdict_without_comments
 from pdfcore.document import PdfDocument
 
 RECT = (100.0, 100.0, 300.0, 140.0)  # only the top-left anchors — size is fitted
@@ -487,3 +487,168 @@ def test_callout_styling_survives_appearance_regeneration(tmp_path):
         assert _red_near(pix, (x0 + x1) / 2, y0, 3), "regenerated border lost the red"
         attach = _attach_midpoint(c.rect, c.target)
         assert _leader_fraction(page, c.target, attach) >= 0.7
+
+
+# --- text edits under a comment (issue #9) ----------------------------------
+
+VICTIM = "victim text that is long"
+
+
+def _content_text(page) -> str:
+    """The page's OWN text: what prints, with every annotation left out."""
+    text_page = page.get_displaylist(annots=0).get_textpage()
+    return pymupdf.TextPage(text_page).extractText()
+
+
+def _commented_pdf(tmp_path, kind, *, rotation=0, anchor=(190.0, 288.0), size=12):
+    """VICTIM with a comment over its end, and ordinary text the edit's band
+    clips that lies under the comment as well."""
+    path = tmp_path / "commented.pdf"
+    with pymupdf.open() as raw:
+        page = raw.new_page()
+        page.insert_text((100, 300), VICTIM, fontsize=size)
+        page.insert_text((195, 303), "bystander", fontsize=size, color=(0, 0, 1))
+        page.set_rotation(rotation)
+        raw.save(str(path))
+    out = tmp_path / "with_comment.pdf"
+    with PdfDocument.open(path) as doc:
+        target = (120.0, 298.0) if kind == "callout" else None
+        doc.add_comment(0, (*anchor, 0.0, 0.0), "note", author="A", callout_target=target)
+        doc.save(out)
+    return out
+
+
+@pytest.mark.parametrize("rotation", [0, 90])
+@pytest.mark.parametrize("kind", ["note", "callout"])
+@pytest.mark.parametrize("op", ["delete", "edit", "move", "delete_paragraph"])
+def test_text_edit_under_comment_keeps_its_words_off_the_page(tmp_path, op, kind, rotation):
+    src = _commented_pdf(tmp_path, kind, rotation=rotation)
+    out = tmp_path / "out.pdf"
+    with PdfDocument.open(src) as doc:
+        span = next(s for s in doc.text_spans(0) if s.text == VICTIM)
+        para = doc.paragraph_at(0, 105.0, 297.0)
+        assert para is not None and para.text == VICTIM
+        if op == "delete":
+            doc.replace_text(0, span, "")
+        elif op == "edit":
+            doc.replace_text(0, span, "changed")
+        elif op == "move":
+            doc.replace_paragraph(0, para, para.text, offset=(0.0, 100.0))
+        else:
+            doc.replace_paragraph(0, para, "")
+        doc.save(out)
+
+    with PdfDocument.open(out) as doc:
+        content = _content_text(doc._doc[0])
+        assert "note" not in content
+        # Ordinary text under the comment is still protected, exactly once.
+        assert content.count("bystander") == 1
+        assert content.count(VICTIM) == (1 if op == "move" else 0)
+        assert content.count("changed") == (1 if op == "edit" else 0)
+        (comment,) = doc.comments(0)
+        assert (comment.kind, comment.text, comment.author) == (kind, "note", "A")
+
+
+@pytest.mark.parametrize("kind", ["note", "callout"])
+def test_repair_pass_keeps_comment_words_off_the_page(tmp_path, kind):
+    """The bystander REPAIR redacts a second time, along the bystander's own
+    line, and reaches a comment the edit itself never touched."""
+    src = tmp_path / "repair.pdf"
+    with pymupdf.open() as raw:
+        page = raw.new_page()
+        page.insert_text((100, 300), "victim", fontsize=12)
+        page.insert_text((120, 303), "bystander running on to the right", fontsize=12)
+        raw.save(str(src))
+    out = tmp_path / "out.pdf"
+    with PdfDocument.open(src) as doc:
+        target = (250.0, 340.0) if kind == "callout" else None
+        doc.add_comment(0, (240.0, 295.0, 0.0, 0.0), "note", author="A", callout_target=target)
+        span = next(s for s in doc.text_spans(0) if s.text == "victim")
+        doc.replace_text(0, span, "")
+        doc.save(out)
+    with PdfDocument.open(out) as doc:
+        content = _content_text(doc._doc[0])
+        assert "note" not in content and "victim" not in content
+        assert content.count("bystander running on to the right") == 1
+        assert [c.text for c in doc.comments(0)] == ["note"]
+
+
+@pytest.mark.parametrize("gap", [0.0, 3.0, 12.0])
+def test_comment_level_with_a_line_never_joins_it(tmp_path, gap):
+    """On one baseline the extraction runs the comment on from the page's
+    line, so the comment's words became part of the paragraph being moved."""
+    src = _base_pdf(tmp_path)  # 10 pt line, baseline 300
+    line = "REAL page content line"
+    right = 100 + pymupdf.get_text_length(line, fontname="helv", fontsize=10)
+    out = tmp_path / "out.pdf"
+    with PdfDocument.open(src) as doc:
+        doc.add_comment(0, (right + gap - _PAD, 286.0, 0.0, 0.0), "note", author="A")
+        first = next(
+            c["origin"][1]
+            for b in doc._doc[0].get_text("rawdict")["blocks"]
+            for ln in b["lines"]
+            for s in ln["spans"]
+            for c in s["chars"]
+            if c["origin"][0] >= right + gap - 1
+        )
+        xref = doc.comments(0)[0].xref
+        doc.move_comment(0, xref, (right + gap - _PAD, 286.0 + 300.0 - first, 0.0, 0.0))
+        para = doc.paragraph_at(0, 110.0, 297.0)
+        assert para is not None and para.text == line
+        assert [s.text for s in doc.text_spans(0)] == [line]
+        doc.replace_paragraph(0, para, para.text, offset=(0.0, 100.0))
+        doc.save(out)
+    with PdfDocument.open(out) as doc:
+        assert _content_text(doc._doc[0]).split() == line.split()
+        assert [c.text for c in doc.comments(0)] == ["note"]
+
+
+def test_words_of_another_programs_note_are_not_lost(tmp_path):
+    """The redaction deletes ANY annotation it touches and the guard only
+    re-creates ours, so the words of a foreign note must still be kept."""
+    src = tmp_path / "foreign.pdf"
+    with pymupdf.open() as raw:
+        page = raw.new_page()
+        page.insert_text((100, 300), VICTIM, fontsize=12)
+        page.add_freetext_annot((180, 288, 260, 308), "theirs", fontsize=9)
+        raw.save(str(src))
+    out = tmp_path / "out.pdf"
+    with PdfDocument.open(src) as doc:
+        doc.add_comment(0, (400.0, 100.0, 0.0, 0.0), "ours", author="A")
+        span = next(s for s in doc.text_spans(0) if s.text == VICTIM)
+        doc.replace_text(0, span, "")
+        doc.save(out)
+    with PdfDocument.open(out) as doc:
+        assert "theirs" in doc._doc[0].get_text()
+        assert "ours" not in _content_text(doc._doc[0])
+
+
+@pytest.mark.parametrize("crop", [False, True])
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_reading_without_comments_changes_nothing_else(tmp_path, rotation, crop):
+    """Same text, places and order as the plain read of the uncommented page,
+    other annotations and form fields included."""
+    src = tmp_path / "mixed.pdf"
+    with pymupdf.open() as raw:
+        page = raw.new_page()
+        page.insert_text((100, 300), VICTIM, fontsize=12)
+        page.insert_text((400, 300), "upright", fontsize=9, rotate=90)
+        page.add_freetext_annot((180, 400, 260, 420), "theirs", fontsize=9)
+        widget = pymupdf.Widget()
+        widget.rect = pymupdf.Rect(100, 450, 200, 470)
+        widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+        widget.field_name, widget.field_value = "field", "typed"
+        page.add_widget(widget)
+        if crop:
+            page.set_cropbox(pymupdf.Rect(50, 60, 500, 700))
+        page.set_rotation(rotation)
+        raw.save(str(src))
+    with PdfDocument.open(src) as doc:
+        page = doc._doc[0]
+        plain = page.get_text("rawdict")["blocks"]
+        assert {"theirs", "typed"} <= set(page.get_text().split())
+        doc.add_comment(0, (150.0, 290.0, 0.0, 0.0), "note", author="A")
+        page = doc._doc[0]
+        assert "note" in page.get_text()
+        assert rawdict_without_comments(page)["blocks"] == plain
+        assert page.rotation == rotation

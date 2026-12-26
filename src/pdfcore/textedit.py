@@ -887,7 +887,7 @@ def extract_spans(doc: pymupdf.Document, page_index: int) -> list[TextSpan]:
 
     return [
         _span_from_raw(page_index, raw, embedded_by_font, _line_rotation(line), strokes)
-        for block in page.get_text("rawdict")["blocks"]
+        for block in comments_module.rawdict_without_comments(page)["blocks"]
         for line in block.get("lines", ())
         for raw in line["spans"]
         if outside_comments(raw)
@@ -1341,12 +1341,15 @@ def _capture_foreign_spans(
     Captured BEFORE the redaction so ``_repair_foreign_spans`` can put them
     back afterwards. Membership is matched at SPAN level by bbox (rawdict and
     dict share the same extraction geometry), so overlapping foreign text is
-    still told apart from ours.
+    still told apart from ours. Comment text is never captured: the comment
+    guard re-creates the comment itself.
     """
+    from pdfcore import comments as comments_module
+
     page = doc[page_index]
     embedded_by_font = _embedded_font_map(doc, page_index)
     captured: list[_ForeignSpan] = []
-    for block in page.get_text("rawdict").get("blocks", []):
+    for block in comments_module.rawdict_without_comments(page).get("blocks", []):
         for line in block.get("lines", []):
             rotation = _line_rotation(line)
             for span in line.get("spans", []):
@@ -1402,8 +1405,10 @@ def _surviving_glyph_keys(page: pymupdf.Page) -> set[tuple[str, float, float]]:
     Survivors re-extract with bit-identical origins (their content ops were
     untouched), so 0.1-pt rounding gives stable keys.
     """
+    from pdfcore import comments as comments_module
+
     keys: set[tuple[str, float, float]] = set()
-    for block in page.get_text("rawdict").get("blocks", []):
+    for block in comments_module.rawdict_without_comments(page).get("blocks", []):
         for line in block.get("lines", []):
             for span in line.get("spans", []):
                 for ch in span.get("chars", []):
@@ -1594,9 +1599,11 @@ def _folded_page_blocks(page: pymupdf.Page, keep) -> list[list[dict]]:
     within ``_MARKER_FOLD_MAX_GAP``. ``_build_paragraph`` reads the folded
     marker/body x-gap back as a hanging indent. (Numbered markers are inline in
     the body span already, so only bullets fold.)"""
+    from pdfcore import comments as comments_module
+
     blocks = [
         [line for line in block.get("lines", ()) if line["spans"] and keep(line)]
-        for block in page.get_text("rawdict")["blocks"]
+        for block in comments_module.rawdict_without_comments(page)["blocks"]
         if block.get("type") == 0
     ]
     bodies = [
