@@ -247,7 +247,9 @@ def form_tax(run: Run) -> None:
     before = render(path, dpi=288)
     app = run.open(path)
     words = "This document is a form. Click a shaded box to fill it in."
-    report.check("opening it says it is a form", uia.find(app.hwnd, words, type="Text", timeout=3))
+    report.check(
+        "opening it says it is a form", uia.find(app.hwnd, words, type="StatusBar", timeout=3)
+    )
     form = Form(app, path)
     fill_tax_form(form)
     report.check("Tab led through all 15 boxes in their stored order", True)
@@ -660,13 +662,23 @@ def crop(image: np.ndarray, plain: np.ndarray, box, dpi: int) -> np.ndarray:
     ]
 
 
+SLIP = 3  # pixels a print may sit off after lining up: a thin digit is only 2 wide
+
+
 def alike(a: np.ndarray, b: np.ndarray) -> float:
+    """How alike two pictures of a box are, 1.0 at best, moved to where they match."""
     size = (b.shape[1], b.shape[0])
     first = np.asarray(winput.Image.fromarray(a).convert("L").resize(size), dtype=float)
     second = np.asarray(winput.Image.fromarray(b).convert("L"), dtype=float)
-    if first.std() == 0 or second.std() == 0:
-        return 0.0
-    return float(np.corrcoef(first.ravel(), second.ravel())[0, 1])
+    second = second[SLIP:-SLIP, SLIP:-SLIP]
+    down, across = second.shape
+    best = 0.0
+    for y in range(2 * SLIP + 1):
+        for x in range(2 * SLIP + 1):
+            part = first[y : y + down, x : x + across]
+            if part.std() > 0 and second.std() > 0:
+                best = max(best, float(np.corrcoef(part.ravel(), second.ravel())[0, 1]))
+    return best
 
 
 def orange(image: np.ndarray) -> int:
@@ -734,7 +746,7 @@ def judge_print(report: Report, name: str, path: Path, out: Path, filled: list[s
         box: tuple(round(alike(cut(printed, box), cut(page, box)), 2) for page in (screen, plain))
         for box in filled
     }
-    there = all(full > 0.7 and full > empty + 0.05 for full, empty in scores.values())
+    there = all(full > 0.87 and full > empty + 0.05 for full, empty in scores.values())
     report.check(f"{name}: every entry is on the paper (like filled, like empty)", there, scores)
     for box in ("Signature1", "sign here"):
         if box in boxes:
@@ -757,9 +769,14 @@ def red_frame(app: PdfEditor) -> winput.Rect | None:
     left, top, right, bottom = app.canvas().rect
     image = np.asarray(screenshot((left, top, right, bottom))).astype(int)
     red = (image[..., 0] > 190) & (image[..., 1] < 110) & (image[..., 2] < 110)
-    rows = np.flatnonzero(red.sum(axis=1) > 20)
-    columns = np.flatnonzero(red.sum(axis=0) > 8)
-    if not len(rows) or not len(columns):
+    across = red.sum(axis=1)
+    if across.max() <= 20:
+        return None
+    # Only its top and bottom run this wide. An empty signature box carries a
+    # small red SIGN tag, which is not part of it.
+    rows = np.flatnonzero(across > 0.6 * across.max())
+    columns = np.flatnonzero(red[rows[0] : rows[-1] + 1].sum(axis=0) > 8)
+    if not len(columns):
         return None
     return (
         left + int(columns[0]),

@@ -1,11 +1,9 @@
 # Form filling
 
-Status: **APPROVED. F1 is done** and released as version 0.12.1 (2026-12-26). **F2 and F3
-are done** and built together as version 0.12.4, and merged to main. They are
-not published. Scott will try the 0.12.4 build first, including signing with his
-real certificate. **Version 0.12.3 was never published on its own.** Its changes (F2) ship
-in 0.12.4. **F4, the form engine, is built** on `feat/form-filling`. Scott's three decisions are in section 8. The
-next step is F5.
+Status: **every stage is built.** F1 was released as version 0.12.1 on 2026-12-26. F2
+and F3 were released together as version 0.12.4 on 2026-12-27, and 0.12.3 was never
+published on its own. F4 to F8 are version 0.13.0, which passed every check on
+2026-12-27 and was then published. Scott's three decisions are in section 8.
 
 This plan covers filling in the fields of an existing PDF form: text boxes, tick
 boxes, radio buttons, drop-downs and the totals a form works out for itself. It
@@ -289,7 +287,33 @@ of the loan form is filled, saved, reopened and reset.
 
 ### What F5 did
 
-[F5 RESULT]
+Copies of both forms were filled by the engine and opened in other programs. The
+details are all made up. They include macrons, dates, totals and a field that was filled
+and then cleared. The scripts are `scripts/hands_on/fill_forms.py`, `browsers.py` and
+`acrobat.py`. No fault was found in our engine.
+
+- **Firefox** showed all 391 filled boxes (15 on the tax form and 376 on the loan form)
+  with the values we stored.
+- **Chrome** does not tell a script what is in its form boxes, so its pages were checked
+  as pictures. They matched.
+- **Acrobat Reader** opened every page of both forms with nothing in the way. Values,
+  macrons, one-letter-per-box dates, ticks and totals looked right.
+- **A number was changed in Acrobat.** 98765.43 was typed into the first asset value on
+  the loan form. Acrobat's own total became 112,625.73. That copy was saved from Acrobat
+  and compared with the same change made by our engine. All 376 boxes had the same value.
+
+About twelve seconds after it opens, Acrobat asks to be made the default PDF program.
+That is a question about the user's settings, so the script never answers it. It opens
+each page in a fresh copy of Acrobat and closes it before the question comes. If the
+question does appear, the script stops and reports what was not checked.
+
+Acrobat sometimes crashed as it closed when it was closed and opened again quickly. This
+is not caused by our files. Five files were each opened and closed 12 times. The original
+tax form, which our app had never touched, crashed it twice. The original loan form
+crashed it once, a re-saved copy of the tax form four times, our filled tax form once, and
+a drawing with no form never. The fault was in one of Acrobat's own parts each time. The
+script now waits until Acrobat has really gone before it opens the next page. A crash
+while a page is open still counts as a failure.
 
 ### What F6 did
 
@@ -329,6 +353,16 @@ These choices were made where the plan left them open:
   selected.
 - Only boxes that can be filled or signed are tinted.
 
+Both forms were filled from start to finish in the packaged app with real mouse and
+keyboard input on 2026-12-27. All 376 boxes of the loan form were filled, 332 of them
+reached with Tab, and all 21 totals were right. The script also covers refused entries,
+undo and redo, reset, save and reopen, printing, both themes, zoom, a page turned
+sideways, and a protected form that allows filling but not editing.
+
+One small fault in appearance was left alone. On a page turned sideways, the "SIGN" tag
+in an empty signature box is drawn stretched along the box. MuPDF draws the tag, it is on
+screen only, and clicking it works.
+
 ### What F7 did
 
 F7 was built on 2026-12-26. Its tests are `tests/test_sign_form_box.py`. Clicking an
@@ -343,7 +377,8 @@ locked and the reason given.
   lose the protection, so the app asks for the document to be unlocked first. The Sign
   menu already had this rule.
 - The filled tax form was signed both ways with a generated certificate, and the
-  signature was valid each time.
+  signature was valid each time. The hands-on script repeats this in the packaged app,
+  and checks that the signed copy's boxes are locked with the reason given.
 
 ### What the review found
 
@@ -409,6 +444,14 @@ behind the progress box. The rest were in form filling:
 - "SIGN" printed on a turned page could not be found by searching.
 - With the undo history full, Undo stored an unfinished entry instead of taking it back.
 - A search still waiting to start could close a form box in the middle of a word.
+
+The final checks ran on the packaged 0.13.0 build on 2026-12-27:
+
+- All 25 hands-on scenarios passed in one run (447 checks), including the 17 from
+  0.12.4. The script was again shown to fail when given a wrong expected result.
+- The Acrobat, Chrome and Firefox checks passed.
+- 1963 tests passed, 4 were skipped and only the known one failed.
+- Every screenshot was looked at.
 
 One limit remains. If a script builds the names of the fields it adds up inside a loop,
 the app cannot tell that one of them failed, so that grand total is not blanked.
@@ -649,10 +692,7 @@ tests, which were not part of that run, and the one known failure.
 packaged app pass: opening and printing, text recognition with and without a
 misleading Windows setting, and signing.
 
-Scott still has to try the build. That includes what was waiting from 0.12.3:
-signing with the real certificate, resizing and docking the window, printing to a
-real printer, and the dropdown buttons. When he says yes, the steps left are to
-merge, push, draft the release notes for everything since 0.12.2, and publish.
+This build was replaced by the rebuild below and was never published.
 
 #### The rebuild, and a fault found by the hands-on script
 
@@ -720,6 +760,12 @@ The same work found that making a signed copy renumbered the open document, so t
 typed into the original afterwards could come out garbled. The copy is now made
 from a separate document.
 
+**0.12.4 was published on 2026-12-27.** All 17 hands-on scenarios passed on the final
+build in one run, and the script was shown to fail when given wrong expected results.
+1621 tests passed, 4 were skipped and only the known one failed. Both files were
+downloaded from GitHub afterwards and matched the tested ones. Nothing was printed on
+paper, because the script prints only to Microsoft Print to PDF.
+
 #### Still open
 
 - A value shown inside a form field cannot be deleted with the text tools. The app
@@ -737,13 +783,13 @@ Each milestone is a separate change with its own tests, committed when green.
 | Code | What gets done | Finished when |
 |---|---|---|
 | F1 (done 2026-12-26) | Fix Extract, Split and Reorder. | Tests save and reopen a generated form after each command, and every field is still there, both in the output and in the open document. |
-| F2 (built 2026-12-26, ships in 0.12.4 after Scott's check) | Install the low-risk updates and Python 3.13.17. | The full suite matches the current result, the packaged app passes its checks, and signing works with the real certificate. |
-| F3 (done 2026-12-26, ships in 0.12.4) | Compare PyMuPDF 2.2 and 2.3, then upgrade to the better one. | Macrons draw correctly, deleted text is really gone, stretched images keep their shape, the full suite passes and the packaged size is recorded. |
+| F2 (done, released in 0.12.4 on 2026-12-27) | Install the low-risk updates and Python 3.13.17. | The full suite matches the current result, the packaged app passes its checks, and signing works with the real certificate. |
+| F3 (done, released in 0.12.4 on 2026-12-27) | Compare PyMuPDF 2.2 and 2.3, then upgrade to the better one. | Macrons draw correctly, deleted text is really gone, stretched images keep their shape, the full suite passes and the packaged size is recorded. |
 | F4 (done 2026-12-26) | Build the form engine, `forms.py`. | Every field type fills, clears, saves and reopens correctly. All 21 loan form totals are right, including with drop-downs left unchosen. |
-| F5 | Check files filled by the engine in Acrobat Reader and a browser. | Values, totals, dates and macrons look right in both. Any differences are recorded here before the screen work starts. |
-| F6 | Build the screen work: clicking, typing, Tab, undo, permissions and printing. | Both samples can be filled from start to finish using only the keyboard and mouse. |
-| F7 | Add click-to-sign on an empty signature box. | The tax form can be filled and signed in its own box, and the signature checks as valid. |
-| F8 | Update the README, web page, NOTICE and in-app help. Then Scott does a hands-on pass. | Scott has filled both samples in a packaged build. |
+| F5 (done 2026-12-27) | Check files filled by the engine in Acrobat Reader and a browser. | Values, totals, dates and macrons look right in both. Any differences are recorded here before the screen work starts. |
+| F6 (done 2026-12-27) | Build the screen work: clicking, typing, Tab, undo, permissions and printing. | Both samples can be filled from start to finish using only the keyboard and mouse. |
+| F7 (done 2026-12-27) | Add click-to-sign on an empty signature box. | The tax form can be filled and signed in its own box, and the signature checks as valid. |
+| F8 (done 2026-12-27) | Update the README, web page, NOTICE and in-app help. The hands-on script takes the place of Scott's own pass, as he asked. | Every check passes again on the final packaged build, including the 0.12.4, Acrobat and browser checks. |
 
 F1 does not depend on anything else and is worth releasing on its own. F4 can
 start before F3 is settled, because the low-level calls and the replacement
@@ -780,8 +826,9 @@ Scott made these decisions on 2026-12-26.
 
 ## 9. What is still not known
 
-- Nothing filled this way has been opened in Acrobat, Foxit or a browser. F5
-  covers Acrobat Reader and a browser.
+- Nothing filled this way has been opened in Foxit. Acrobat Reader, Chrome and Firefox
+  were checked (see "What F5 did").
+- The paid version of Acrobat was not checked. This computer has the free Reader.
 - The Tab, Enter and Esc behaviour in section 2 is based on search extracts of
   Adobe's help. The help page itself could not be opened.
 - The tax form's signature can no longer be checked if anything is added to the

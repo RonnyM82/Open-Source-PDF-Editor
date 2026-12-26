@@ -417,12 +417,14 @@ def type_into_file_dialog(screen: Screen, hwnd: int, path: Path) -> None:
         screen.focus(hwnd)
     time.sleep(0.6)  # it moves the focus into the name box a moment after it shows
     screen.press("alt+n")
-    screen.press("ctrl+a")
-    screen.type(str(path))
-    box = uia.focused()
-    if not wait_until(lambda: box.value == str(path), 3):
-        raise NotFound(f"the file name box holds {box.value!r}")
-    screen.press("enter")
+    for delay in (0.012, 0.03, 0.06):  # the box's suggestions can swallow a letter
+        screen.press("ctrl+a")
+        screen.type(str(path), delay=delay)
+        box = uia.focused()
+        if wait_until(lambda box=box: box.value == str(path), 2):
+            screen.press("enter")
+            return
+    raise NotFound(f"the file name box holds {box.value!r}")
 
 
 PDF_PRINTER = "Microsoft Print to PDF"

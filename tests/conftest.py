@@ -69,6 +69,9 @@ def theme_app(qapp):
     """
     from pdfapp import theme
 
+    # A window from an earlier test may be deleted by now, yet still be on the list
+    # of those to tell about a new theme.
+    theme._reset_for_tests()
     font_before = qapp.font()
     palette_before = qapp.palette()
     style_before = qapp.style().objectName()
