@@ -71,6 +71,7 @@ from pdfcore.textedit import (
     logical_line_groups,
     map_font_to_base14,
     merge_paragraphs,
+    own_bullets,
     paragraph_blocks,
     paragraph_runs_blocks,
 )
@@ -118,18 +119,27 @@ def _strip_leading_chars(pieces: list, count: int) -> list:
     return out
 
 
-def _engine_blocks(states: list | None) -> list[ListBlock | None] | None:
+def _engine_blocks(
+    states: list | None, bullets: dict[int, str] | None = None
+) -> list[ListBlock | None] | None:
     """Editor block states ``(kind, level, ordinal)`` -> engine ListBlocks.
 
     None when the states carry no list at all — the commit then takes the
     ordinary (non-block) layout path, byte-identical to pre-list behaviour.
     Markers are regenerated from the editor's LIVE numbering, which is how a
     list renumbers itself within its box on every commit (the Acrobat model).
+    ``bullets`` holds the document's own bullet per level, which is kept.
     """
     if states is None or all(kind is None for kind, _level, _ordinal in states):
         return None
+    bullets = bullets or {}
+
+    def marker(kind: str, level: int, ordinal: int) -> str:
+        own = bullets.get(level) if kind == "bullet" else None
+        return own or marker_text(kind, level, ordinal)
+
     return [
-        ListBlock(kind, level, marker_text(kind, level, ordinal)) if kind is not None else None
+        ListBlock(kind, level, marker(kind, level, ordinal)) if kind is not None else None
         for kind, level, ordinal in states
     ]
 
@@ -1746,6 +1756,13 @@ class DocumentView(QWidget):
             return self._click_action[0]
         return None
 
+    def _cancel_armed_edit_of_an_object(self) -> None:
+        """After a save the number of the armed link or callout may belong to
+        another one. Modes that only wait for a place on the page stay armed."""
+        retarget = self._click_action is not None and self._click_action[0] == "retarget"
+        if retarget or self._pending_redefine is not None:
+            self.cancel_armed_mode()
+
     def cancel_armed_mode(self) -> None:
         """Drop any armed one-shot mode (Esc, mode exit, toolbar re-click)."""
         self._click_action = None
@@ -2446,7 +2463,7 @@ class DocumentView(QWidget):
         if pieces is not None:  # rich path — per-word styles preserved/applied
             runs, resolved = self._runs_from_pieces(pieces)
             block_states = self._para_editor.committed_blocks_for(text)
-            blocks = _engine_blocks(block_states)
+            blocks = _engine_blocks(block_states, own_bullets(paragraph_blocks(para)))
             signature = tuple((run.text, run.style) for run in runs)
             if (
                 text == self._edit_open_text
@@ -4092,6 +4109,7 @@ class DocumentView(QWidget):
         self.forms.changed()
         if self._selection is not None and self._selection[0] != "text":
             self._clear_selection()
+        self._cancel_armed_edit_of_an_object()
         self._undo_stack.setClean()
         self._protection_dirty = False  # the pending protection just landed
         # Signature checks read the on-disk file with this password.
@@ -4123,6 +4141,7 @@ class DocumentView(QWidget):
         if pending is not protect.KEEP:
             self._doc.set_protection(pending)  # the choice survives save-as
         self.open_password = reopen_pw
+        self._cancel_armed_edit_of_an_object()
         self._current_page = min(self._current_page, self._doc.page_count - 1)
         self._undo_stack.setClean()
         self._protection_dirty = False  # the pending protection just landed

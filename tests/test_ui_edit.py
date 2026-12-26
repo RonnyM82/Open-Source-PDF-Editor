@@ -138,6 +138,40 @@ def test_page_menu_exposes_basic_page_management(qapp):
         window.close()
 
 
+@pytest.mark.parametrize("whole_paragraph", [True, False])
+def test_ctrl_delete_in_a_text_box_deletes_a_word_not_the_page(
+    qapp, multipage_pdf, whole_paragraph
+):
+    """Ctrl+Delete is Windows' delete-the-next-word. The menu shortcut for
+    Delete page took it, so typing could remove the page."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    window = MainWindow()
+    try:
+        window.open_path(multipage_pdf)
+        window.show()
+        view = window.active_view
+        view.set_edit_mode(True)
+        qapp.processEvents()
+        if whole_paragraph:
+            view._begin_paragraph_edit(0, view.document.paragraphs(0)[0])
+            editor = view._para_editor
+        else:
+            view._begin_text_edit(0, view.document.text_spans(0)[0])
+            editor = view._editor
+        editor.setPlainText("first second")
+        editor.setFocus()
+        QTest.keyClick(editor, Qt.Key.Key_Home)
+        QTest.keyClick(editor, Qt.Key.Key_Delete, Qt.KeyboardModifier.ControlModifier)
+        assert view.page_count == 5
+        assert editor.toPlainText() == "second"
+        editor._cancel()
+    finally:
+        window.hide()  # a visible window asks about unsaved changes
+        window.close()
+
+
 def test_add_blank_page_is_undoable(qapp, multipage_pdf):
     window = MainWindow()
     try:

@@ -68,6 +68,8 @@ from dataclasses import dataclass
 import pymupdf
 from pymupdf import mupdf
 
+from pdfcore import glyphs
+
 SUBJECT = "PDFEditorComment"
 
 # Chrome: a soft yellow note tint, black 9pt helv text. Callout leader,
@@ -441,7 +443,7 @@ def rawdict_without_annotations(page: pymupdf.Page) -> dict:
     redaction leaves fields alone, so nothing needs putting back.
     """
     if page.first_annot is None and page.first_widget is None:
-        return page.get_text("rawdict")
+        return glyphs.with_readable_symbols(page.get_text("rawdict"))
     rotation = page.rotation
     if rotation:  # as Page.get_textpage does: text is read unrotated
         page.set_rotation(0)
@@ -457,7 +459,7 @@ def rawdict_without_annotations(page: pymupdf.Page) -> dict:
     finally:
         if rotation:
             page.set_rotation(rotation)
-    return pymupdf.TextPage(text_page).extractRAWDICT()
+    return glyphs.with_readable_symbols(pymupdf.TextPage(text_page).extractRAWDICT())
 
 
 def comment_at(doc: pymupdf.Document, page_index: int, px: float, py: float) -> CommentInfo | None:

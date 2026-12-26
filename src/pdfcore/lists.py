@@ -29,7 +29,7 @@ from dataclasses import dataclass
 # Bullet glyphs we treat as list markers. Kept deliberately tight — only real
 # bullet characters, never a lone hyphen/asterisk (which appear mid-content and
 # would mis-fold ordinary text). The SymbolMT bullet extracts as U+2022.
-BULLET_GLYPHS = frozenset("•◦▪‣⁃·●○■")
+BULLET_GLYPHS = frozenset("•◦▪‣⁃·●○■➢❖")
 
 # An ordinal marker: decimal / latin-letter / roman, optionally paren-wrapped,
 # followed by ``.`` or ``)`` (or a closing paren for the ``(1)`` form). The

@@ -324,6 +324,8 @@ def _block_marker_style(spec: ListBlock, group: list[StyledRun]) -> TextStyle:
     base = next((r.style for r in group if r.text.strip()), TextStyle())
     fontfile = marker_fontfile()
     if fontfile is not None:
+        if any(not glyphs.has_glyph(fontfile, ch) for ch in spec.marker):  # ➢ and ❖
+            fontfile = glyphs.split_by_font(spec.marker, "helv")[0][1]
         return TextStyle(fontfile=fontfile, size=base.size, color=base.color)
     return TextStyle(code=base.code, size=base.size, color=base.color)
 
@@ -375,11 +377,28 @@ def _specs_gutter(specs: Sequence[BlockSpec]) -> float:
     return gutter
 
 
+def _list_offset(para: Paragraph, specs: Sequence[BlockSpec]) -> float:
+    """What to add to ``level × LIST_INDENT_STEP`` so that the paragraph's list
+    stays where it is. The level of a "▪" says third level, but its x may be the
+    box's own left edge: adding the indent to that moved the list right on
+    every edit."""
+    starts = [
+        (next(s for s in spec.lines[0] if s.text.strip()).bbox[0], spec.level)
+        for spec in specs
+        if spec.kind is not None
+    ]
+    if not starts:
+        return 0.0
+    x, level = min(starts)
+    return x - para.bbox[0] - level * LIST_INDENT_STEP
+
+
 def _layout_block_runs(
     runs: list[StyledRun],
     blocks: Sequence[ListBlock | None],
     wrap: float,
     slack: float = 0.0,
+    list_offset: float = 0.0,
 ) -> list[list[_Fragment]]:
     """Lay runs out block by block with per-block list formatting.
 
@@ -389,7 +408,8 @@ def _layout_block_runs(
     ``origin_x``. A list block's first line is the marker fragment at
     ``level × LIST_INDENT_STEP`` followed by the body at ``+ hang``;
     continuation lines wrap under the body's left edge. ``slack`` is the
-    re-wrap grace factor (see ``_GROW_WIDTH_FACTOR``).
+    re-wrap grace factor (see ``_GROW_WIDTH_FACTOR``). ``list_offset`` moves
+    the list blocks sideways (see :func:`_list_offset`).
     """
     groups = _split_block_runs(runs)
     if len(blocks) != len(groups):
@@ -410,7 +430,7 @@ def _layout_block_runs(
             for line in _layout_runs(group, graced(body_wrap)):
                 lines.append([replace(f, x=f.x + indent) for f in line] if indent else line)
             continue
-        indent = spec.level * LIST_INDENT_STEP
+        indent = spec.level * LIST_INDENT_STEP + list_offset
         style = _block_marker_style(spec, group)
         marker_src = spec.marker or marker_text(spec.kind, spec.level, 1)
         if spec.kind == "bullet" and style.fontfile is None:
@@ -2384,16 +2404,19 @@ def replace_paragraph_runs(
         hang = 0.0
         marker_runs, body_runs, keep_span = None, runs, None
         align_val = "left"
+        specs = paragraph_blocks(para)
         if width is None:
             # The box widens by the DIFFERENCE between the new and existing
             # marker gutters: converting plain text adds the gutter once so
             # the body does not spuriously wrap behind the marker, while
             # re-committing an existing list adds nothing (no width creep),
             # and an explicit ``width`` (a user drag) always wins.
-            grown = _blocks_gutter(runs, blocks) - _specs_gutter(paragraph_blocks(para))
+            grown = _blocks_gutter(runs, blocks) - _specs_gutter(specs)
             wrap = max(20.0, wrap + max(0.0, grown))
         body_wrap = wrap
-        lines = _layout_block_runs(runs, blocks, wrap, slack=_GROW_WIDTH_FACTOR)
+        lines = _layout_block_runs(
+            runs, blocks, wrap, slack=_GROW_WIDTH_FACTOR, list_offset=_list_offset(para, specs)
+        )
     else:
         detected_hang = para.hang_indent if in_place else 0.0
         hang = detected_hang if hang is None else (hang if in_place else 0.0)
@@ -2847,6 +2870,17 @@ def _spec_body_runs(spec: BlockSpec) -> list[StyledRun]:
     return runs
 
 
+def own_bullets(specs: Sequence[BlockSpec]) -> dict[int, str]:
+    """The bullet the paragraph itself uses at each level, so that an edit does
+    not swap a ➢ for our own •. A "·" is how our bullet reads back without a
+    marker font, so that one is ours."""
+    return {
+        spec.level: spec.marker
+        for spec in reversed(specs)
+        if spec.kind == "bullet" and spec.marker not in ("", "·")
+    }
+
+
 def _rebuild_blocks(
     doc: pymupdf.Document,
     page_index: int,
@@ -2921,13 +2955,10 @@ def paragraph_runs_blocks(
         if spec.kind is None:
             blocks.append(ListBlock(None, 0))
         else:
-            blocks.append(
-                ListBlock(
-                    spec.kind,
-                    spec.level,
-                    marker_text(spec.kind, spec.level, spec.ordinal or 1),
-                )
-            )
+            marker = marker_text(spec.kind, spec.level, spec.ordinal or 1)
+            if spec.kind == "bullet" and spec.marker not in ("", "·"):
+                marker = spec.marker
+            blocks.append(ListBlock(spec.kind, spec.level, marker))
     return runs, blocks
 
 

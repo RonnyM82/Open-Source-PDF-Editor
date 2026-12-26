@@ -49,6 +49,17 @@ def test_objects_are_looked_up_again_after_a_save(view):
     assert view.page_links(0) == view.document.links(0)
 
 
+@pytest.mark.parametrize("save_as", [False, True])
+def test_a_save_drops_an_armed_action_that_holds_a_number(view, tmp_path, save_as):
+    """'Redefine clickable area' kept the link's number across a save, and the
+    next rectangle then moved whichever link had that number by now."""
+    view._redefine_link_area(0, view.document.links(0)[0])
+    assert view._pending_redefine is not None
+    assert view.save_as_path(tmp_path / "b.pdf") if save_as else view.save()
+    assert view._pending_redefine is None
+    assert not view._canvas.link_rect_armed
+
+
 def test_the_picture_that_was_clicked_is_the_one_that_moves(view):
     red = next(i for i in view.page_geometry(0).images if i.bbox[:2] == (50, 50))
     view._selection = ("image", 0, red)

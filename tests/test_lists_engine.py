@@ -30,6 +30,7 @@ from pdfcore.textedit import (
     fingerprint_lineset,
     list_item_kind,
     paragraph_blocks,
+    paragraph_runs_blocks,
 )
 
 HAS_MARKER_FONT = marker_fontfile() is not None
@@ -195,6 +196,28 @@ def test_indent_cycles_levels_and_glyphs(tmp_path):
         plain = doc.paragraphs(0)[0]
         assert list_item_kind(plain)[0] is None
         assert plain.text.lstrip()[0] not in "•·◦▪"
+
+
+@needs_marker_font
+@pytest.mark.parametrize("steps", [1, 2])
+def test_an_indented_list_does_not_creep_when_edited(tmp_path, steps):
+    """Its own bullets are the leftmost thing in the box, so adding the indent
+    to the box's left edge again moved the list right on every edit."""
+    src = _para_pdf(tmp_path, ["An item stepping through the levels."])
+    with PdfDocument.open(src) as doc:
+        doc.set_list_style(0, doc.paragraphs(0)[0], "bullet")
+        left = doc.paragraphs(0)[0].bbox[0]
+        for step in range(1, steps + 1):
+            doc.indent_list_item(0, doc.paragraphs(0)[0], +18.0)
+            assert doc.paragraphs(0)[0].bbox[0] == pytest.approx(left + 18 * step, abs=1.5)
+        for _ in range(3):
+            para = doc.paragraphs(0)[0]
+            runs, blocks = paragraph_runs_blocks(para)
+            doc.replace_paragraph_runs(0, para, runs, blocks=blocks)
+        assert doc.paragraphs(0)[0].bbox[0] == pytest.approx(left + 18 * steps, abs=1.5)
+        for step in range(steps - 1, -1, -1):
+            doc.indent_list_item(0, doc.paragraphs(0)[0], -18.0)
+            assert doc.paragraphs(0)[0].bbox[0] == pytest.approx(left + 18 * step, abs=1.5)
 
 
 def test_indent_plain_paragraph_refused(tmp_path):
