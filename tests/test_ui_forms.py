@@ -898,3 +898,45 @@ def test_opening_a_drop_down_warns_about_nothing(open_view):
     finally:
         qInstallMessageHandler(before)
     assert not messages
+
+
+# --- found in the third review ------------------------------------------------
+@pytest.mark.parametrize("limit", [1, 3])
+def test_undo_takes_back_an_unfinished_entry_when_the_history_is_full(open_view, limit):
+    view = open_view()
+    view.undo_stack.clear()
+    view.undo_stack.setUndoLimit(limit)
+    for i in range(limit):
+        write(view, "name", f"Kiri {i}")
+        key(view, Qt.Key.Key_Return)
+    write(view, "name", "WRONG")
+    view.undo()
+    assert field(view, "name").value == f"Kiri {limit - 1}"
+
+
+def test_a_search_still_waiting_does_not_cut_off_an_entry(window):
+    window.show()
+    view = window.active_view
+    view.open_search()
+    QTest.keyClicks(view._search_bar._query, "PAGE")
+    assert view._search_timer.isActive()
+    press(view, "name")
+    QTest.keyClicks(view.forms.editor, "Ki")
+    QTest.qWait(600)
+    assert view.forms.active is not None, "the box was closed while being typed in"
+    QTest.keyClicks(view.forms.editor, "ri")
+    key(view, Qt.Key.Key_Return)
+    assert field(view, "name").value == "Kiri"
+    QTest.qWait(600)
+    assert view._search_hits, "the search still happens"
+
+
+def test_typing_a_search_with_a_box_open_still_searches(window):
+    window.show()
+    view = window.active_view
+    write(view, "name", "Kiri")
+    view.open_search()
+    QTest.keyClicks(view._search_bar._query, "PAGE")
+    QTest.qWait(600)
+    assert view._search_hits
+    assert field(view, "name").value == "Kiri"

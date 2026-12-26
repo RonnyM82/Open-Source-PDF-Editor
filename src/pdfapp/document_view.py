@@ -406,7 +406,7 @@ class DocumentView(QWidget):
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(250)
-        self._search_timer.timeout.connect(self.run_search)
+        self._search_timer.timeout.connect(self._search_soon)
 
         # The persistent signature verdict strip (top of the view): a broken
         # signature must stay ON SCREEN, not fade from the status bar.
@@ -810,6 +810,14 @@ class DocumentView(QWidget):
         self._search_place = -1
         self._search_timer.start()
 
+    def _search_soon(self) -> None:
+        """Search once typing in the bar has paused. If the user has moved on to
+        a form box, wait: searching would close the box in the middle of a word."""
+        if self.forms.active is not None and not self._search_bar.has_keyboard():
+            self._search_timer.start()
+        else:
+            self.run_search()
+
     def run_search(self) -> None:
         """Search the whole document now (debounce flushed)."""
         self._search_from(0)
@@ -1122,10 +1130,12 @@ class DocumentView(QWidget):
 
     def undo(self) -> None:
         """Undo, counting a form entry still being typed as the last change."""
-        typing, at = self.forms.has_unsaved_entry, self._undo_stack.index()
+        stack = self._undo_stack
+        typing, last = self.forms.has_unsaved_entry, stack.command(stack.index() - 1)
         stored = self.forms.leave()
-        if stored and not (typing and self._undo_stack.index() == at):
-            self._undo_stack.undo()
+        # Not the index: with the history full, a new step leaves it as it was.
+        if stored and not (typing and stack.command(stack.index() - 1) is last):
+            stack.undo()
 
     def redo(self) -> None:
         if self.forms.leave():

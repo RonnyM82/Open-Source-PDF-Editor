@@ -103,8 +103,13 @@ def page_words(
     if tags:  # the page may print that word there itself
         drawing = doc[page_index].get_displaylist(annots=0)
         printed = pymupdf.TextPage(drawing.get_textpage()).extractWORDS()
-        own = {tuple(round(v, 1) for v in row[:4]) for row in printed}
-        tags = [w for w in tags if tuple(round(v, 1) for v in w.bbox) not in own]
+        upright = doc[page_index].derotation_matrix  # the other boxes are unrotated
+        own = [(pymupdf.Rect(r[:4]) * upright).normalize() for r in printed if r[4] == "SIGN"]
+
+        def is_printed(w: Word) -> bool:
+            return any(max(abs(a - b) for a, b in zip(r, w.bbox, strict=True)) < 0.5 for r in own)
+
+        tags = [w for w in tags if not is_printed(w)]
     notes = [] if include_comments else comments_module.comment_rects(doc, page_index)
     return [w for w in words if not inside(w, notes) and w not in tags]
 

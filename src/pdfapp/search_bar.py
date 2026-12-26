@@ -97,6 +97,9 @@ class SearchBar(QWidget):
         self._query.setFocus()
         self._query.selectAll()
 
+    def has_keyboard(self) -> bool:
+        return self._query.hasFocus()
+
     def query(self) -> str:
         return self._query.text()
 

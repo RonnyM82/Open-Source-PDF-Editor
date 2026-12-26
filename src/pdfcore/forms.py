@@ -591,7 +591,12 @@ def find_field(doc: pymupdf.Document, n: int, xref: int) -> FormField:
 _STATE_KEYS = ("V", "AS", "F", "DA", "MK", "BS", "RV", "I", "TI")
 
 
-_SETS_FIGURE = re.compile(r"\bevent\.value\s*[-+*/]?=(?!=)|\bAFSimple_Calculate\b")
+_FIGURE = r"\bevent\s*(?:\.\s*value\b|\[\s*[\"']value[\"']\s*\])"
+_SETS_FIGURE = re.compile(_FIGURE + r"\s*(?:[-+*/%]?=(?!=)|\+\+|--)|\bAFSimple_Calculate\b")
+# A figure built up in steps: "+=", or "event.value = event.value + ...".
+_ADDS_UP = re.compile(_FIGURE + r"\s*(?:[-+*/%]=|\+\+|--|=(?!=)[^;\n]*" + _FIGURE + ")")
+_FUNCTION = re.compile(r"\bfunction\s+(\w+)\s*\(|\b(\w+)\s*=\s*function\b")
+_QUOTED = re.compile(r"\"([^\"\n]*)\"|'([^'\n]*)'")
 
 
 class _Session:
@@ -610,6 +615,8 @@ class _Session:
         self.before = self._capture()
         self.too_long: dict[int, bool] = {}
         self.typed = 0  # the field whose value the user typed, kept word for word
+        self.failed: set[str] = set()  # totals that could not be worked out
+        self._bodies: dict[str, str] | None = None
         self._start_scripts()
 
     # --- field state ----------------------------------------------------
@@ -693,13 +700,22 @@ class _Session:
     def calculate(self) -> None:
         """``pdf_calculate_form``, one field at a time, so that a result that is
         not a number is blanked BEFORE the next total reads it."""
+        lent = self._lend_values()
         for obj in _items(_get(_acroform(self.doc), "CO")):
-            worked = self._calculate_one(obj)
-            if not worked and _mupdf.pdf_field_flags(obj) & _READ_ONLY and _stored(obj):
-                # Its old figure belongs to the old entries. A box people can
-                # type in keeps what they typed.
-                _mupdf.pdf_dict_puts(_head(obj), "V", _mupdf.pdf_new_text_string(""))
+            before = _mupdf.pdf_deep_copy_obj(_inherited(obj, "V"))
+            if not self._calculate_one(obj):
+                parts = _full_name(obj).split(".")  # a sum may name its whole group
+                self.failed |= {".".join(parts[: i + 1]) for i in range(len(parts))}
+                if _mupdf.pdf_field_flags(obj) & _READ_ONLY:
+                    # Its old figure belongs to the old entries. A box people
+                    # can type in keeps what they typed.
+                    before = _mupdf.pdf_new_text_string("")
+                if _stored(obj):
+                    _mupdf.pdf_dict_puts(_head(obj), "V", before)
             self._blank_if_broken(obj)
+        for obj, value in lent:
+            if not _mupdf.pdf_objcmp_resolve(_get(obj, "V"), value):
+                _mupdf.pdf_dict_dels(obj, "V")
         # A script can also write to a field that has no calculation of its own.
         for xref, obj in self.nodes.items():
             if xref != self.typed and self._differs(xref, ("V",)):
@@ -708,10 +724,48 @@ class _Session:
                     _drop_copies(obj)
         self.pdf.m_internal.recalculate = 0
 
+    def _lend_values(self) -> list:
+        """Give each field the value only its boxes hold, for the scripts to read.
+        ``calculate`` takes it back unless a script changed it."""
+        lent = []
+        for obj in self.nodes.values():
+            if not _get(obj, "T").m_internal or _inherited(obj, "V").m_internal:
+                continue
+            number = _mupdf.pdf_to_num(obj)
+            for kid in _kids(obj):
+                if not _get(kid, "V").m_internal or _mupdf.pdf_to_num(_head(kid)) != number:
+                    continue
+                if _kind(kid) in (CHECKBOX, RADIO) and not _is_on(kid):
+                    continue
+                value = _mupdf.pdf_deep_copy_obj(_get(kid, "V"))
+                _mupdf.pdf_dict_puts(obj, "V", value)
+                lent.append((obj, value))
+                break
+        return lent
+
+    def _with_helpers(self, code: str) -> str:
+        """``code`` and the form's own functions it calls, without comments."""
+        if self._bodies is None:
+            self._bodies = {}
+            tree = _mupdf.pdf_load_name_tree(self.pdf, _mupdf.pdf_new_name("JavaScript"))
+            for i in range(_mupdf.pdf_dict_len(tree)):
+                script = _get(_mupdf.pdf_dict_get_val(tree, i), "JS")
+                if script.m_internal:
+                    text = _strip_comments(_mupdf.pdf_load_stream_or_string_as_utf8(script))
+                    starts = list(_FUNCTION.finditer(text))
+                    ends = [*(m.start() for m in starts[1:]), len(text)]
+                    for m, end in zip(starts, ends, strict=True):
+                        self._bodies[m.group(1) or m.group(2)] = text[m.start() : end]
+        text, called = _strip_comments(code), set()
+        while more := {n for n in self._bodies if n not in called and re.search(rf"\b{n}\b", text)}:
+            called |= more
+            text += "\n" + "\n".join(self._bodies[n] for n in sorted(more))
+        return text
+
     def _calculate_one(self, obj) -> bool:
         """Work out one total. False when its script should have set a figure but
-        failed first. MuPDF doesn't report that, so the script is watched. One
-        that fails after setting its figure, or never sets one, does no harm."""
+        failed before the figure was whole, or it reads a total that failed.
+        MuPDF doesn't report that, so the script is watched."""
         action = _mupdf.pdf_dict_getp_inheritable(obj, "AA/C")
         original = _get(action, "JS")
         if not original.m_internal:
@@ -724,13 +778,30 @@ class _Session:
             _mupdf.pdf_field_event_calculate(self.pdf, obj)
         finally:
             _mupdf.pdf_dict_puts(action, "JS", original)
-        return "true" in self.run("pdfed_done || pdfed_set") or not _SETS_FIGURE.search(
-            _strip_comments(code)
-        )
+        done, figure = json.loads(self.run("[pdfed_done, pdfed_set]"))
+        if done and not self.failed:
+            return True
+        text = self._with_helpers(code)
+        steps = len(_SETS_FIGURE.findall(text))
+        quoted = {n.strip() for pair in _QUOTED.findall(text) for n in "".join(pair).split(",")}
+        if self.failed & quoted:  # it reads a total that could not be worked out
+            return not (steps or figure)
+        if done or not steps:
+            return True
+        # The figure is whole only if one plain step sets it.
+        return figure and steps == 1 and not _ADDS_UP.search(text)
 
     def _blank_if_broken(self, obj) -> None:
         value = _get(obj, "V")
-        if _mupdf.pdf_is_string(value) and _text(value).strip().lower() in _NOT_A_VALUE:
+        word = _text(value).strip().lower() if _mupdf.pdf_is_string(value) else ""
+        if word in _NOT_A_VALUE:
+            totals = {_mupdf.pdf_to_num(o) for o in _items(_get(_acroform(self.doc), "CO"))}
+            for xref, entry in self.nodes.items():
+                typed = _get(entry, "V")
+                if xref not in totals and _text(typed).strip().lower() == word:
+                    # Somebody's name, repeated here. MuPDF makes "Nan" a number.
+                    _mupdf.pdf_dict_puts(obj, "V", _mupdf.pdf_deep_copy_obj(typed))
+                    return
             _mupdf.pdf_dict_puts(obj, "V", _mupdf.pdf_new_text_string(""))
 
     # --- drawing --------------------------------------------------------
@@ -738,6 +809,10 @@ class _Session:
         """Redraw the boxes that changed and return the pages they are on."""
         pages: set[int] = set()
         redraw = []
+        for xref, obj in self.nodes.items():
+            if self._differs(xref, ("V",)):  # formatted text would show the old value
+                for node in (obj, *_kids(obj)):
+                    _mupdf.pdf_dict_dels(node, "RV")
         for xref, (n, widget) in self.widgets.items():
             obj = self.nodes[xref]
             changed = self._looks_different(xref)

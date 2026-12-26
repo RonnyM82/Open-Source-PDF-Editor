@@ -394,6 +394,25 @@ the ones worth knowing about:
 - **Signing could still go ahead after a refused last entry** when it was started by
   clicking the signature box or drawing an area. That click now only shows the reason.
 
+A third review looked only at the fixes above and at the printing change. It found 12
+more real faults, each confirmed by a second reviewer and fixed with a test. Two were in
+printing and are fixed in 0.12.4 as well: a page redrawn during a print lost its comments
+on screen, and a file opened from Explorer during a print could put its password prompt
+behind the progress box. The rest were in form filling:
+
+- A total could keep an old figure, or show a part-sum or 0, when its script failed. It
+  is now blank unless the script had finished working the figure out. A grand total that
+  reads a blank subtotal is blank too.
+- A value held only on a field's boxes counted as zero in the totals.
+- A total saved by another program with formatted text went on showing the old figure.
+- A name such as "Null" was wiped from the boxes that repeat it.
+- "SIGN" printed on a turned page could not be found by searching.
+- With the undo history full, Undo stored an unfinished entry instead of taking it back.
+- A search still waiting to start could close a form box in the middle of a word.
+
+One limit remains. If a script builds the names of the fields it adds up inside a loop,
+the app cannot tell that one of them failed, so that grand total is not blanked.
+
 ## 5. Signing
 
 The rule for the first version is fill first and sign last.
