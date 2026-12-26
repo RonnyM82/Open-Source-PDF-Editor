@@ -345,6 +345,36 @@ locked and the reason given.
 - The filled tax form was signed both ways with a generated certificate, and the
   signature was valid each time.
 
+### What the review found
+
+Four reviewers went through the whole change on 2026-12-26, and each finding was
+reproduced before it counted. They confirmed 27 faults. All are fixed, and each one
+that could be tested has a test that fails without its fix. The tests are in
+`tests/test_form_entries.py`, `tests/test_form_pages.py`, `tests/test_ui_forms.py`
+and `tests/test_sign_form_box.py`. The four listed above ship in 0.12.4. These are the
+main ones in form filling:
+
+- **An entry still being typed could be lost.** Page commands, highlighting, Undo,
+  Find next and Extract page now store it first. Closing, printing and signing stop
+  if the form refuses the entry, and the reason stays beside the box.
+- **A drop-down that allows typing completed the entry by itself**, so "1" was stored
+  as "10".
+- **Unlocking a protected document did not open its form** until it was reopened.
+- **A second signature could break the first.** The first signer's box can lock the
+  whole document. The app now checks the signed copy before writing it, and refuses.
+- **MuPDF's own copies of Adobe's form scripts have mistakes.** Two-digit years lost
+  their zero, afternoon times were refused, and dates typed as digits only were
+  misread. The engine replaces those scripts.
+- **A form that uses a comma as its decimal mark** showed and took numbers with a full
+  stop. The number is still stored with a full stop, as Acrobat does.
+- **A total whose script fails** kept its old value. It is now left blank.
+- **Text that grows during an edit could be drawn over a form box.** The app now treats
+  a form box like other text and refuses.
+- **A picture renamed to .pdf** crashed parts of the app. It is now refused with a plain
+  message when it is opened.
+- **Boxes stored inside the page instead of as separate objects** cannot be filled
+  reliably, so the app says so. No such form has been seen outside our own tests.
+
 ## 5. Signing
 
 The rule for the first version is fill first and sign last.
@@ -614,6 +644,17 @@ All of them are fixed in 0.12.4:
 - Text still being typed when the file was saved was left out of the file.
 - A landscape page could print on portrait paper when a different printer was picked in
   the Windows print window.
+
+A review of the whole change then found four more, which are also fixed in 0.12.4:
+
+- Word writes square and arrow bullets in a symbol font (Wingdings and others). Editing
+  or moving such a line turned the bullet into a dot or a stray symbol. The app now
+  reads those symbols as the ordinary character that looks the same, and writes that.
+- An indented list moved further right each time it was edited.
+- Ctrl+Delete deleted the whole page while text was being typed. It now deletes the
+  next word, as it does everywhere else in Windows.
+- A command that was waiting for a click on an image or a comment when the file was
+  saved could act on a different one afterwards. A save now cancels it.
 
 One more was new since 0.12.2 and was caught before release: PySide6 6.11.3 left the
 page number box in the toolbar blank.
