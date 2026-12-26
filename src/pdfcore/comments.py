@@ -57,7 +57,7 @@ creation/modification dates ride the standard info keys.
 
 Comment text must never leak into the editing/extraction surfaces —
 ``comment_rects`` feeds the exclusion filters (extract_spans, textsource), and
-whatever edits or re-draws page text reads it via ``rawdict_without_comments``.
+whatever edits or re-draws page text reads it via ``rawdict_without_annotations``.
 """
 
 from __future__ import annotations
@@ -417,43 +417,38 @@ def comment_rects(
     return [c.rect for c in comments_on_page(doc, page_index)]
 
 
-def rawdict_without_comments(page: pymupdf.Page) -> dict:
-    """``page.get_text("rawdict")`` as if our comments were not there.
+def _native_page(page: pymupdf.Page) -> mupdf.PdfPage:
+    native = page.this
+    return native if isinstance(native, mupdf.PdfPage) else mupdf.pdf_page_from_fz_page(native)
+
+
+def rawdict_without_annotations(page: pymupdf.Page) -> dict:
+    """``page.get_text("rawdict")`` of the page's own text and form fields.
 
     For everything that edits or re-draws page text. The plain extraction
-    includes comment text, and a redaction that touches a comment deletes it,
-    so its letters looked like damaged page text and were drawn into the page
-    (issue #9). It also runs a comment on from a page line sharing its
+    includes comment text, and a redaction that touches a text note deletes
+    it, so its letters looked like damaged page text and were drawn into the
+    page (issue #9). It also runs a note on from a page line sharing its
     baseline, as one line or even one span, which no filtering afterwards can
     undo. Deciding by position would be wrong too: page text under a comment
     still needs protecting.
 
-    Only OUR comments are left out, because only they are re-created after a
-    redaction (:func:`guard`); any other annotation is read as before.
+    Leaving the notes out loses nothing, because :func:`guard` puts every
+    one the redaction deletes back, whichever program made it.
     """
-    ours = {annot.xref for annot in page.annots() if _is_comment(annot)}
-    if not ours:
+    if page.first_annot is None:
         return page.get_text("rawdict")
     rotation = page.rotation
     if rotation:  # as Page.get_textpage does: text is read unrotated
         page.set_rotation(0)
     try:
-        native = page.this
-        if isinstance(native, mupdf.PdfPage):
-            pdf_page, native = native, native.super()
-        else:
-            pdf_page = mupdf.pdf_page_from_fz_page(native)
+        native = _native_page(page).super()
         text_page = mupdf.FzStextPage(mupdf.fz_bound_page(native))
         options = mupdf.FzStextOptions()
         options.flags = pymupdf.TEXTFLAGS_RAWDICT
         device = mupdf.fz_new_stext_device(text_page, options)
         matrix, cookie = mupdf.FzMatrix(), mupdf.FzCookie()
         mupdf.fz_run_page_contents(native, device, matrix, cookie)
-        annot = mupdf.pdf_first_annot(pdf_page)
-        while annot.m_internal:
-            if mupdf.pdf_to_num(mupdf.pdf_annot_obj(annot)) not in ours:
-                mupdf.pdf_run_annot(annot, device, matrix, cookie)
-            annot = mupdf.pdf_next_annot(annot)
         mupdf.fz_run_page_widgets(native, device, matrix, cookie)
         mupdf.fz_close_device(device)
     finally:
@@ -542,6 +537,32 @@ def move_comment_target(
     return _recreate(doc, page_index, xref, target=(float(target[0]), float(target[1])))
 
 
+# Entries of a page's /Annots that are not notes: links have their own guard,
+# form fields survive a redaction, and redaction marks are meant to be used up.
+_NOT_NOTES = ("Link", "Widget", "Redact")
+
+
+def _annots_array(page: pymupdf.Page) -> mupdf.PdfObj:
+    return _native_page(page).obj().pdf_dict_gets("Annots")
+
+
+def _other_notes(page: pymupdf.Page) -> list[tuple[int, mupdf.PdfObj]]:
+    """(position, entry) in /Annots of every note that is not one of ours."""
+
+    def is_ours(obj: mupdf.PdfObj) -> bool:
+        if obj.pdf_dict_gets("Subtype").pdf_to_name() == "Popup":
+            obj = obj.pdf_dict_gets("Parent")
+        return obj.pdf_dict_gets("Subj").pdf_to_text_string() == SUBJECT
+
+    array = _annots_array(page)
+    entries = [(i, array.pdf_array_get(i)) for i in range(array.pdf_array_len())]
+    return [
+        (i, obj)
+        for i, obj in entries
+        if obj.pdf_dict_gets("Subtype").pdf_to_name() not in _NOT_NOTES and not is_ours(obj)
+    ]
+
+
 class _CommentGuard:
     """Keeps comments alive across a redaction-based mutation.
 
@@ -554,6 +575,10 @@ class _CommentGuard:
     targets inside it follow the move (user request: the arrowhead moves
     with the text box it points at), whether or not the redaction killed
     their annotation.
+
+    Notes made by another program go back as the very same object: the
+    redaction only takes them off the page's list, so relisting them keeps
+    their looks, author and replies. They do not follow a move.
     """
 
     def __init__(
@@ -566,8 +591,31 @@ class _CommentGuard:
         self._page_index = page_index
         self._moved = moved
         self._before = comments_on_page(doc, page_index)
+        self._others = _other_notes(doc[page_index])
+
+    def _restore_others(self) -> None:
+        page = self._doc[self._page_index]
+        listed = [obj for _, obj in _other_notes(page)]
+        lost = [
+            (i, obj)
+            for i, obj in self._others
+            if not any(mupdf.pdf_objcmp(obj, other) == 0 for other in listed)
+        ]
+        if not lost:
+            return
+        # Edited in place: xref_set_key would swap the page object for a copy
+        # and leave the open page's links out of step (see redaction.py).
+        array = _annots_array(page)
+        if not array.pdf_is_array():
+            page_obj = _native_page(page).obj()
+            array = mupdf.pdf_new_array(page_obj.pdf_get_bound_document(), len(lost))
+            page_obj.pdf_dict_puts("Annots", array)
+        for i, obj in lost:
+            array.pdf_array_insert(obj, min(i, array.pdf_array_len()))
+        mupdf.pdf_sync_annots(_native_page(page))
 
     def restore(self) -> None:
+        self._restore_others()
         alive = {c.xref for c in comments_on_page(self._doc, self._page_index)}
         for c in self._before:
             target = c.target

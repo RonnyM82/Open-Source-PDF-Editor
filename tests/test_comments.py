@@ -7,7 +7,7 @@ from __future__ import annotations
 import pymupdf
 import pytest
 
-from pdfcore.comments import _BORDER_W, _PAD, rawdict_without_comments
+from pdfcore.comments import _BORDER_W, _PAD, guard, rawdict_without_annotations
 from pdfcore.document import PdfDocument
 
 RECT = (100.0, 100.0, 300.0, 140.0)  # only the top-left anchors — size is fitted
@@ -603,37 +603,107 @@ def test_comment_level_with_a_line_never_joins_it(tmp_path, gap):
         assert [c.text for c in doc.comments(0)] == ["note"]
 
 
-def test_words_of_another_programs_note_are_not_lost(tmp_path):
-    """The redaction deletes ANY annotation it touches and the guard only
-    re-creates ours, so the words of a foreign note must still be kept."""
+def _foreign_note_pdf(tmp_path, rotation=0):
+    """VICTIM under a styled text note and a sticky note, neither one ours."""
     src = tmp_path / "foreign.pdf"
     with pymupdf.open() as raw:
         page = raw.new_page()
         page.insert_text((100, 300), VICTIM, fontsize=12)
-        page.add_freetext_annot((180, 288, 260, 308), "theirs", fontsize=9)
+        page.insert_text((195, 303), "bystander", fontsize=12)
+        note = page.add_freetext_annot(
+            (180, 285, 260, 308), "theirs", fontsize=11, text_color=(0, 0, 1), fill_color=(0, 1, 0)
+        )
+        note.set_info(title="Someone Else", subject="Text Box")
+        page.add_text_annot((150, 285), "sticky")
+        page.set_rotation(rotation)
         raw.save(str(src))
+    return src
+
+
+def _note_state(doc):
+    """Each annotation's kind, full definition and drawn appearance."""
+    page = doc._doc[0]
+    return [
+        (a.type[1], a.xref, doc._doc.xref_object(a.xref), a.get_pixmap().samples)
+        for a in page.annots()
+    ]
+
+
+@pytest.mark.parametrize("rotation", [0, 90])
+@pytest.mark.parametrize("op", ["delete", "edit", "move"])
+def test_another_programs_note_is_put_back_untouched(tmp_path, op, rotation):
     out = tmp_path / "out.pdf"
-    with PdfDocument.open(src) as doc:
-        doc.add_comment(0, (400.0, 100.0, 0.0, 0.0), "ours", author="A")
+    with PdfDocument.open(_foreign_note_pdf(tmp_path, rotation)) as doc:
+        doc.add_comment(0, (185.0, 290.0, 0.0, 0.0), "ours", author="A")
+        before = _note_state(doc)[:2]
+        assert [kind for kind, *_ in before] == ["FreeText", "Text"]
         span = next(s for s in doc.text_spans(0) if s.text == VICTIM)
-        doc.replace_text(0, span, "")
+        if op == "move":
+            para = doc.paragraph_at(0, 105.0, 297.0)
+            doc.replace_paragraph(0, para, para.text, offset=(0.0, 100.0))
+        else:
+            doc.replace_text(0, span, "" if op == "delete" else "changed")
+        # At once, in the open document, and in the same order.
+        assert _note_state(doc)[:2] == before
         doc.save(out)
     with PdfDocument.open(out) as doc:
-        assert "theirs" in doc._doc[0].get_text()
-        assert "ours" not in _content_text(doc._doc[0])
+        page = doc._doc[0]
+        content = _content_text(page)
+        assert "theirs" not in content and "ours" not in content
+        assert content.count("bystander") == 1
+        assert content.count(VICTIM) == (1 if op == "move" else 0)
+        after = _note_state(doc)
+        assert [(k, pix) for k, _, _, pix in after[:2]] == [(k, pix) for k, _, _, pix in before]
+        annots = [(a.type[1], a.info["content"], a.info["title"]) for a in page.annots()]
+        assert annots[0] == ("FreeText", "theirs", "Someone Else")
+        assert annots[1][:2] == ("Text", "sticky")
+        assert annots[2] == ("FreeText", "ours", "A")
+        assert len(annots) == 3
+
+
+def test_another_programs_note_survives_an_edit_beside_a_link(tmp_path):
+    """The note and the link are both deleted by the redaction, and each is
+    put back once by its own guard."""
+    src = _foreign_note_pdf(tmp_path)
+    out = tmp_path / "out.pdf"
+    with PdfDocument.open(src) as doc:
+        doc.add_link(0, (100.0, 288.0, 170.0, 304.0), uri="https://example.com")
+        span = next(s for s in doc.text_spans(0) if s.text == VICTIM)
+        doc.replace_text(0, span, "changed")
+        doc.save(out)
+    with PdfDocument.open(out) as doc:
+        assert [k for k, *_ in _note_state(doc)] == ["FreeText", "Text"]
+        assert [link.uri for link in doc.links(0)] == ["https://example.com"]
+
+
+def test_another_programs_note_survives_an_image_delete(tmp_path, sample_png):
+    src = _foreign_note_pdf(tmp_path)
+    out = tmp_path / "out.pdf"
+    with PdfDocument.open(src) as doc:
+        doc.insert_image(0, (170.0, 270.0, 270.0, 320.0), sample_png)
+        doc.delete_image(0, doc.images(0)[0])
+        doc.save(out)
+    with PdfDocument.open(out) as doc:
+        assert not doc.images(0)
+        assert [k for k, *_ in _note_state(doc)] == ["FreeText", "Text"]
+
+
+def test_another_programs_note_is_not_editable_page_text(tmp_path):
+    with PdfDocument.open(_foreign_note_pdf(tmp_path)) as doc:
+        assert [s.text for s in doc.text_spans(0)] == [VICTIM, "bystander"]
+        assert all("theirs" not in p.text for p in doc.paragraphs(0))
 
 
 @pytest.mark.parametrize("crop", [False, True])
 @pytest.mark.parametrize("rotation", [0, 90, 180, 270])
-def test_reading_without_comments_changes_nothing_else(tmp_path, rotation, crop):
-    """Same text, places and order as the plain read of the uncommented page,
-    other annotations and form fields included."""
+def test_reading_without_annotations_changes_nothing_else(tmp_path, rotation, crop):
+    """Same text, places and order as the plain read of the unannotated page,
+    form fields included."""
     src = tmp_path / "mixed.pdf"
     with pymupdf.open() as raw:
         page = raw.new_page()
         page.insert_text((100, 300), VICTIM, fontsize=12)
         page.insert_text((400, 300), "upright", fontsize=9, rotate=90)
-        page.add_freetext_annot((180, 400, 260, 420), "theirs", fontsize=9)
         widget = pymupdf.Widget()
         widget.rect = pymupdf.Rect(100, 450, 200, 470)
         widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
@@ -646,9 +716,39 @@ def test_reading_without_comments_changes_nothing_else(tmp_path, rotation, crop)
     with PdfDocument.open(src) as doc:
         page = doc._doc[0]
         plain = page.get_text("rawdict")["blocks"]
-        assert {"theirs", "typed"} <= set(page.get_text().split())
+        assert "typed" in page.get_text()
         doc.add_comment(0, (150.0, 290.0, 0.0, 0.0), "note", author="A")
         page = doc._doc[0]
-        assert "note" in page.get_text()
-        assert rawdict_without_comments(page)["blocks"] == plain
+        page.add_freetext_annot((180, 400, 260, 420), "theirs", fontsize=9)
+        assert {"note", "theirs"} <= set(page.get_text().split())
+        assert rawdict_without_annotations(page)["blocks"] == plain
         assert page.rotation == rotation
+
+
+@pytest.mark.parametrize("list_kind", ["direct", "indirect", "gone"])
+def test_only_note_on_the_page_is_put_back(tmp_path, list_kind):
+    """However the page keeps its list of notes, even if it goes missing."""
+    src, out = tmp_path / "one.pdf", tmp_path / "out.pdf"
+    with pymupdf.open() as raw:
+        page = raw.new_page()
+        page.insert_text((100, 300), VICTIM, fontsize=12)
+        note = page.add_freetext_annot((180, 285, 260, 308), "theirs", fontsize=11)
+        if list_kind == "indirect":
+            holder = raw.get_new_xref()
+            raw.update_object(holder, f"[{note.xref} 0 R]")
+            raw.xref_set_key(page.xref, "Annots", f"{holder} 0 R")
+        raw.save(str(src))
+    with PdfDocument.open(src) as doc:
+        if list_kind == "gone":
+            held = guard(doc._doc, 0)
+            page = doc._doc[0]
+            page.this.pdf_page_from_fz_page().obj().pdf_dict_dels("Annots")
+            held.restore()
+        else:
+            span = next(s for s in doc.text_spans(0) if s.text == VICTIM)
+            doc.replace_text(0, span, "")
+        doc.save(out)
+    with PdfDocument.open(out) as doc:
+        page = doc._doc[0]
+        assert [a.info["content"] for a in page.annots()] == ["theirs"]
+        assert "theirs" not in _content_text(page)

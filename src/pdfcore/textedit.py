@@ -887,7 +887,7 @@ def extract_spans(doc: pymupdf.Document, page_index: int) -> list[TextSpan]:
 
     return [
         _span_from_raw(page_index, raw, embedded_by_font, _line_rotation(line), strokes)
-        for block in comments_module.rawdict_without_comments(page)["blocks"]
+        for block in comments_module.rawdict_without_annotations(page)["blocks"]
         for line in block.get("lines", ())
         for raw in line["spans"]
         if outside_comments(raw)
@@ -1349,7 +1349,7 @@ def _capture_foreign_spans(
     page = doc[page_index]
     embedded_by_font = _embedded_font_map(doc, page_index)
     captured: list[_ForeignSpan] = []
-    for block in comments_module.rawdict_without_comments(page).get("blocks", []):
+    for block in comments_module.rawdict_without_annotations(page).get("blocks", []):
         for line in block.get("lines", []):
             rotation = _line_rotation(line)
             for span in line.get("spans", []):
@@ -1408,7 +1408,7 @@ def _surviving_glyph_keys(page: pymupdf.Page) -> set[tuple[str, float, float]]:
     from pdfcore import comments as comments_module
 
     keys: set[tuple[str, float, float]] = set()
-    for block in comments_module.rawdict_without_comments(page).get("blocks", []):
+    for block in comments_module.rawdict_without_annotations(page).get("blocks", []):
         for line in block.get("lines", []):
             for span in line.get("spans", []):
                 for ch in span.get("chars", []):
@@ -1603,7 +1603,7 @@ def _folded_page_blocks(page: pymupdf.Page, keep) -> list[list[dict]]:
 
     blocks = [
         [line for line in block.get("lines", ()) if line["spans"] and keep(line)]
-        for block in comments_module.rawdict_without_comments(page)["blocks"]
+        for block in comments_module.rawdict_without_annotations(page)["blocks"]
         if block.get("type") == 0
     ]
     bodies = [
