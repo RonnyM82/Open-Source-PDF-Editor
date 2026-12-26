@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import os
+import sys
 from collections import namedtuple
 from pathlib import Path
 
@@ -42,6 +43,20 @@ def _keep_icon_fonts_out_of_windows():
     IconicFont._install_fonts = lambda _self, folder, system_wide=False: folder
     yield
     IconicFont._install_fonts = original
+
+
+@pytest.fixture(autouse=True)
+def _let_go_of_the_keys():
+    """After ``QTest.keyClick(..., ControlModifier)`` Qt goes on reporting Ctrl as
+    held until another key is used, and the app reads that live. A later test then
+    saw Ctrl+hover and Ctrl+click (four failed on GitHub for 0.12.4)."""
+    yield
+    widgets = sys.modules.get("PySide6.QtWidgets")
+    if widgets and widgets.QApplication.instance() and widgets.QApplication.keyboardModifiers():
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        QTest.keyRelease(widgets.QWidget(), Qt.Key.Key_Control)
 
 
 @pytest.fixture(autouse=True)

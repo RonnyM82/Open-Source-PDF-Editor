@@ -766,6 +766,12 @@ build in one run, and the script was shown to fail when given wrong expected res
 downloaded from GitHub afterwards and matched the tested ones. Nothing was printed on
 paper, because the script prints only to Microsoft Print to PDF.
 
+GitHub's own test run failed for that release, with four failures about the mouse
+pointer and selecting. The app was not at fault. A test that pressed Ctrl left Qt
+believing the key was still held, which misled later tests. The local runs had been split
+across eight processes, which hid it. `tests/conftest.py` now lets go of the keys after
+every test. A release needs one run of the whole suite in a single process as well.
+
 #### Still open
 
 - A value shown inside a form field cannot be deleted with the text tools. The app
