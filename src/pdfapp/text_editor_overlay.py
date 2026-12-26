@@ -19,11 +19,12 @@ Both editors carry a visible bottom-right resize grip.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRect, Qt, Signal
+from PySide6.QtCore import QEvent, QRect, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetricsF,
+    QKeySequence,
     QPainter,
     QPen,
     QTextBlockFormat,
@@ -637,6 +638,16 @@ class _RichOverlayBase(QTextEdit):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._reposition_grip()
+
+    def event(self, event) -> bool:
+        # Ctrl+Delete deletes the next word here. Unclaimed, it goes to the
+        # menu, where it means Delete page.
+        if event.type() == QEvent.Type.ShortcutOverride and event.matches(
+            QKeySequence.StandardKey.DeleteEndOfWord
+        ):
+            event.accept()
+            return True
+        return super().event(event)
 
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key.Key_Escape:

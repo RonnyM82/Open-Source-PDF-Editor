@@ -35,6 +35,8 @@ from collections.abc import Iterable, Iterator, Sequence
 import pymupdf
 from pymupdf import mupdf
 
+from pdfcore import glyphs
+
 _Operations = list[tuple[list[bytes], bytes]]
 
 _WS = b"\x00\t\n\x0c\r "
@@ -102,8 +104,8 @@ def _content_spans(page: pymupdf.Page) -> list[dict]:
         native = native.super()
     mupdf.fz_run_page_contents(native, device, mupdf.FzMatrix(), mupdf.FzCookie())
     mupdf.fz_close_device(device)
-    blocks = pymupdf.TextPage(text_page).extractRAWDICT()["blocks"]
-    return [s for block in blocks for line in block.get("lines", ()) for s in line["spans"]]
+    raw = glyphs.with_readable_symbols(pymupdf.TextPage(text_page).extractRAWDICT())
+    return [s for block in raw["blocks"] for line in block.get("lines", ()) for s in line["spans"]]
 
 
 def _places(spans: Iterable[dict]) -> dict[str, list[tuple[float, float]]]:

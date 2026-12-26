@@ -15,6 +15,7 @@ from PySide6.QtCore import QEvent, Qt  # noqa: E402
 from PySide6.QtGui import QKeyEvent, QTextCursor  # noqa: E402
 
 from pdfapp.main_window import MainWindow  # noqa: E402
+from pdfcore import glyphs  # noqa: E402
 from pdfcore.lists import marker_fontfile  # noqa: E402
 from pdfcore.textedit import paragraph_blocks  # noqa: E402
 
@@ -197,6 +198,37 @@ def test_committed_list_box_reopens_with_live_structure(qapp, tmp_path):
 
 
 @needs_marker_font
+@pytest.mark.parametrize("bullet", ["➢", "❖", "●", "▪"])
+def test_an_edit_keeps_the_documents_own_bullets(qapp, tmp_path, bullet):
+    """Word offers ➢ and ❖ beside its round bullets. They were not taken for
+    bullets, so an item moved with the NEXT item's bullet and left its own."""
+    font = glyphs.split_by_font(bullet, "helv")[0][1]
+    raw = pymupdf.open()
+    page = raw.new_page()
+    for i, words in enumerate(("first item here", "second item here")):
+        page.insert_text((90, 200 + 15 * i), bullet, fontname="b", fontfile=font, fontsize=11)
+        page.insert_text((108, 200 + 15 * i), words, fontname="helv", fontsize=11)
+    raw.save(tmp_path / "bullets.pdf")
+    raw.close()
+    window = MainWindow()
+    try:
+        window.open_path(tmp_path / "bullets.pdf")
+        view = window.active_view
+        view.set_edit_mode(True)
+        view._begin_paragraph_edit(0, _geom_para(view, "first"))
+        view._para_editor.insertPlainText(" now")
+        view._para_editor.commit()
+        spans = view.document.text_spans(0)
+        assert [s.text.strip() for s in spans if s.text.strip() == bullet] == [bullet] * 2
+        assert [round(s.origin[0]) for s in spans if s.text.strip() == bullet] == [90, 90]
+        assert sum("now" in s.text for s in spans) == 1
+        view._apply_box_offsets(0, [(_geom_para(view, "first"), (30.0, 100.0))], "Move")
+        spans = view.document.text_spans(0)
+        assert [round(s.origin[0]) for s in spans if s.text.strip() == bullet] == [120, 120]
+    finally:
+        window.close()
+
+
 def test_insert_editor_creates_a_list_from_scratch(qapp, tmp_path):
     """The Acrobat flow replacing v1's Insert-list command: Insert text,
     toggle bullets, type items, commit — one registered box, one undo."""
