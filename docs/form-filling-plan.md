@@ -4,8 +4,8 @@ Status: **APPROVED. F1 is done** and released as version 0.12.1 (2026-12-26). **
 are done** and built together as version 0.12.4, and merged to main. They are
 not published. Scott will try the 0.12.4 build first, including signing with his
 real certificate. **Version 0.12.3 was never published on its own.** Its changes (F2) ship
-in 0.12.4. No form filling has been built. Scott's three decisions are in section 8. The
-next step after the release is F4.
+in 0.12.4. **F4, the form engine, is built** on `feat/form-filling`. Scott's three decisions are in section 8. The
+next step is F5.
 
 This plan covers filling in the fields of an existing PDF form: text boxes, tick
 boxes, radio buttons, drop-downs and the totals a form works out for itself. It
@@ -233,6 +233,59 @@ The fill function must never save "NaN" into a form.
   "editing" permission. A protected form can allow filling alone.
 - When printing, fields marked "do not print" are hidden for the print and then
   put back, as comments are today.
+
+### What F4 did
+
+F4 was built on 2026-12-26 on the branch `feat/form-filling`. The engine is
+`src/pdfcore/forms.py`, with thin wrappers on `PdfDocument` (`form_fields`,
+`fill_field`, `reset_form` and so on). Its tests are `tests/test_forms.py`, and
+`tests/form_builder.py` makes the forms they use.
+
+The facts in section 3 were checked again on PyMuPDF 2.2. They still hold, except
+that macrons are now drawn whole. These further facts were found:
+
+- MuPDF's own reset does nothing when a button lists no fields and says "all
+  except these". The tax form's RESET FORM button is stored that way. The engine
+  resets each field itself.
+- MuPDF draws the stored value of a drop-down ("4.333333") and not the choice it
+  stands for ("Weekly"). It never shows which rows of a list box are chosen. It
+  recolours every number black. The engine corrects all three.
+- Text with a macron takes a different drawing route in MuPDF. On that route it
+  ignores the cells of a comb field, ignores automatic text size, and wraps a long
+  entry onto a second line that nobody can see. The engine draws such a line small,
+  measures it, and then gives it its real size.
+- MuPDF redraws a form's own tick marks in its own style unless told not to.
+- Reading signatures through PyMuPDF's normal list of fields took about 0.2 seconds
+  on the loan form and was asked before every entry. It now uses the low-level list.
+  Filling one field of the loan form takes about 0.05 seconds.
+
+These choices were made where the plan left them open:
+
+- **Permission.** Filling is allowed when the document grants either "fill in
+  forms" or "comment", because the PDF standard says each of them allows it.
+- **Numbers.** "$1,234.50" is stored as 1234.50. In a percentage field, "50%" is
+  stored as 0.5 and "0.5" means 0.5 as well.
+- **Totals.** Anything that is not a number counts as zero, results are rounded to
+  six decimals, and half a cent rounds up. Acrobat's rules are the same in public
+  descriptions of them. F5 compares the results.
+- **Broken sums.** A total whose script gives no number is left blank.
+- **A form's start-up scripts** run once, when the first field is filled, because
+  fields may need functions they define. Any answer they try to change is put back.
+- **Password boxes and boxes that attach a file** are not filled, and the app says
+  why.
+- **Adobe's "Reader may save this form" seal** is removed when a field is filled.
+  Any other program's save breaks that seal, and Reader then refuses the file.
+- **An entry too long for its box** is accepted and reported, so the screen can say
+  so.
+- **Buttons** other than reset are refused with a reason for each kind.
+
+The tests cover everything listed in section 7 and the untested items from section
+9: list boxes, several choices, radio buttons that switch together, and day-first
+dates. All 21 loan form totals match sums that the test works out separately, both
+with the drop-downs chosen and with them left on "Choose...". Every fillable field
+of the loan form is filled, saved, reopened and reset.
+
+1626 tests pass, 4 are skipped, and only the known one fails.
 
 ## 5. Signing
 
@@ -476,13 +529,34 @@ signing with the real certificate, resizing and docking the window, printing to 
 real printer, and the dropdown buttons. When he says yes, the steps left are to
 merge, push, draft the release notes for everything since 0.12.2, and publish.
 
+#### The rebuild, and a fault found by the hands-on script
+
+The hands-on script (`scripts/hands_on.ps1`) replaces Scott's own check of this
+build. It drives the packaged app with real mouse and keyboard input. Scott's real
+certificate was tried on 2026-12-26 with the code on main, and the signature was
+valid.
+
+The script found a serious fault that every release has had. Editing or moving text
+in a standard font turned each dash, curly quote, euro sign or macron into a dot,
+with no warning. PyMuPDF does this to every character above U+00FF. The fix is in
+`src/pdfcore/glyphs.py` with tests in `tests/test_text_characters.py`:
+
+- Characters that Windows' own set holds (dashes, quotes, the euro sign) are sent
+  as their codes, so the font stays as it was and nothing is embedded.
+- Text with any other character, such as a macron, goes into the matching Windows
+  font, which is embedded.
+- A character that no font on the computer has is refused before anything changes.
+
+The same work found that making a signed copy renumbered the open document, so text
+typed into the original afterwards could come out garbled. The copy is now made
+from a separate document.
+
 #### Still open
 
 - A value shown inside a form field cannot be deleted with the text tools. The app
   now says so. F4 and F6 deal with it by keeping the text editor away from fields.
-- Deleting or editing text underneath a comment copies the comment's words onto the
-  page itself, where they print. The comment stays as well. This was found on
-  2026-12-26 and is older than this work. It has not been fixed.
+- Deleting or editing text underneath a comment used to copy the comment's words
+  onto the page itself. This is fixed on main and ships in 0.12.4.
 - PyMuPDF has open reports of deletion missing a letter with one unusual kind of
   font (issue 4944), and of hidden text making later text invisible (issue 5314).
   Neither was seen in the samples. Neither was tested here.
@@ -496,7 +570,7 @@ Each milestone is a separate change with its own tests, committed when green.
 | F1 (done 2026-12-26) | Fix Extract, Split and Reorder. | Tests save and reopen a generated form after each command, and every field is still there, both in the output and in the open document. |
 | F2 (built 2026-12-26, ships in 0.12.4 after Scott's check) | Install the low-risk updates and Python 3.13.17. | The full suite matches the current result, the packaged app passes its checks, and signing works with the real certificate. |
 | F3 (done 2026-12-26, ships in 0.12.4) | Compare PyMuPDF 2.2 and 2.3, then upgrade to the better one. | Macrons draw correctly, deleted text is really gone, stretched images keep their shape, the full suite passes and the packaged size is recorded. |
-| F4 | Build the form engine, `forms.py`. | Every field type fills, clears, saves and reopens correctly. All 21 loan form totals are right, including with drop-downs left unchosen. |
+| F4 (done 2026-12-26) | Build the form engine, `forms.py`. | Every field type fills, clears, saves and reopens correctly. All 21 loan form totals are right, including with drop-downs left unchosen. |
 | F5 | Check files filled by the engine in Acrobat Reader and a browser. | Values, totals, dates and macrons look right in both. Any differences are recorded here before the screen work starts. |
 | F6 | Build the screen work: clicking, typing, Tab, undo, permissions and printing. | Both samples can be filled from start to finish using only the keyboard and mouse. |
 | F7 | Add click-to-sign on an empty signature box. | The tax form can be filled and signed in its own box, and the signature checks as valid. |
@@ -541,10 +615,6 @@ Scott made these decisions on 2026-12-26.
   covers Acrobat Reader and a browser.
 - The Tab, Enter and Esc behaviour in section 2 is based on search extracts of
   Adobe's help. The help page itself could not be opened.
-- List boxes, fields that allow several choices, and radio buttons that switch
-  together have not been tested, because neither sample has them.
-- Day-first dates such as 26/12/2026 have not been tested in standard date
-  fields. The loan form uses its own date script instead.
 - The tax form's signature can no longer be checked if anything is added to the
   file after signing. The app reports "could not be checked", which is accurate.
   Updating pyHanko does not change this.
