@@ -990,8 +990,10 @@ def replace_span_runs(
     foreign = _capture_foreign_spans(doc, page_index, [band], [span.bbox])
     comment_guard = comments_module.guard(doc, page_index)
     link_guard = links_module.guard(doc, page_index)
+    check = _removal_check(page, [span], foreign)
     page.add_redact_annot(band, fill=fill)
     _apply_text_only_redactions(page)
+    check.verify(page)
     _repair_foreign_spans(doc, page_index, foreign, [span.bbox])
     _remove_member_rules(page, [span])
     comment_guard.restore()
@@ -1078,6 +1080,18 @@ def _apply_text_only_redactions(page: pymupdf.Page) -> None:
         images=pymupdf.PDF_REDACT_IMAGE_NONE,
         graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
         text=pymupdf.PDF_REDACT_TEXT_REMOVE,
+    )
+
+
+def _removal_check(
+    page: pymupdf.Page, spans: Sequence[TextSpan], foreign: Sequence[_ForeignSpan]
+) -> redaction.RemovalCheck:
+    """Made BEFORE the redaction; its ``verify`` belongs straight after it,
+    ahead of the bystander repair and the re-insertion."""
+    return redaction.RemovalCheck(
+        page,
+        [(span.text, span.bbox) for span in spans],
+        [(g.char, g.origin) for fs in foreign for g in fs.glyphs],
     )
 
 
@@ -2476,9 +2490,11 @@ def replace_paragraph_runs(
     moved = (para.bbox, offset[0], offset[1]) if offset != (0.0, 0.0) else None
     comment_guard = comments_module.guard(doc, page_index, moved=moved)
     link_guard = links_module.guard(doc, page_index, moved=moved)
+    check = _removal_check(page, redact_spans, foreign)
     for band in bands:
         page.add_redact_annot(band, fill=fill)
     _apply_text_only_redactions(page)
+    check.verify(page)
     _repair_foreign_spans(doc, page_index, foreign, member_bboxes)
     _remove_member_rules(page, redact_spans)
     comment_guard.restore()

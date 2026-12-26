@@ -276,3 +276,123 @@ def test_macrons_in_a_form_field_are_not_cut_off(tmp_path, text):
         assert rows[-1] < pix.height - 8  # clear of the bottom edge
         heights.append(rows[-1] - rows[0])
     assert heights[1] >= heights[0] - 4
+
+
+# --- the check that the text is really gone -----------------------------------
+
+LEAKY = b"BT /F1 12 Tf 72 714 Td 0 -14 TD (alpha) Tj (bravo) ' (charlie) ' ET"
+
+
+@pytest.fixture(params=["rewrite changes the page", "unreadable page"])
+def gives_up(request, monkeypatch):
+    """Content whose deletion runs WITHOUT the protection of the rewrite."""
+    if request.param == "unreadable page":
+        return LEAKY + b" 5"  # a number with no operator after it
+    monkeypatch.setattr(redaction, "_rewrite", lambda *a, **k: b"BT ET")
+    return LEAKY
+
+
+@pytest.mark.parametrize("new_text", ["", "replaced", "bravo"])
+def test_text_left_behind_is_refused(tmp_path, gives_up, new_text):
+    with PdfDocument.open(_pdf(tmp_path / "src.pdf", gives_up)) as doc:
+        span = next(s for s in doc.text_spans(0) if s.text == "bravo")
+        with pytest.raises(redaction.TextNotRemoved, match="couldn't be fully removed"):
+            doc.replace_text(0, span, new_text)
+
+
+def test_paragraph_text_left_behind_is_refused(tmp_path, gives_up):
+    with PdfDocument.open(_pdf(tmp_path / "src.pdf", gives_up)) as doc:
+        (para,) = doc.paragraphs(0)
+        with pytest.raises(redaction.TextNotRemoved):
+            doc.replace_paragraph(0, para, "")
+
+
+def test_giving_up_is_fine_when_the_text_does_go(tmp_path, monkeypatch):
+    monkeypatch.setattr(redaction, "_restate_content", lambda *a, **k: None)
+    content = b"BT /F1 12 Tf 72 700 Td (alpha) Tj 0 -20 Td (bravo) Tj ET"
+    _delete(_pdf(tmp_path / "src.pdf", content), tmp_path / "out.pdf", "bravo")
+    assert set(_origins(tmp_path / "out.pdf")) == {"alpha"}
+
+
+def test_the_same_text_elsewhere_is_allowed_and_kept(tmp_path):
+    content = b"BT /F1 12 Tf 72 700 Td (bravo) Tj 0 -40 Td (bravo) Tj 0 -40 Td (other) Tj ET"
+    out = tmp_path / "out.pdf"
+    with PdfDocument.open(_pdf(tmp_path / "src.pdf", content)) as doc:
+        doc.replace_text(0, doc.text_spans(0)[0], "")
+        doc.save(out)
+    with PdfDocument.open(out) as doc:
+        assert [s.text for s in doc.text_spans(0)] == ["bravo", "other"]
+
+
+def test_the_same_text_elsewhere_does_not_hide_a_leftover(tmp_path, gives_up):
+    content = b"BT /F1 12 Tf 72 300 Td (bravo) Tj ET " + gives_up
+    with PdfDocument.open(_pdf(tmp_path / "src.pdf", content)) as doc:
+        span = next(s for s in doc.text_spans(0) if s.text == "bravo" and s.origin[1] < 400)
+        with pytest.raises(redaction.TextNotRemoved):
+            doc.replace_text(0, span, "")
+
+
+def test_text_put_back_on_purpose_is_allowed(tmp_path):
+    """The same words again (a move or restyle), and a clipped neighbour that
+    happens to hold the same letters."""
+    content = b"BT /F1 12 Tf 72 700 Td (bravo) Tj 8 3 Td (bravo) Tj ET"
+    with PdfDocument.open(_pdf(tmp_path / "src.pdf", content)) as doc:
+        first = doc.text_spans(0)[0]
+        doc.replace_text(0, first, "bravo")
+        assert [s.text for s in doc.text_spans(0)].count("bravo") == 2
+        doc.replace_text(0, next(s for s in doc.text_spans(0) if s.origin == first.origin), "")
+        assert [s.text for s in doc.text_spans(0)] == ["bravo"]
+
+
+def test_a_leftover_pushed_off_the_page_is_still_found(tmp_path, monkeypatch):
+    """Text outside the page area is not shown, but it is in the file."""
+    monkeypatch.setattr(redaction, "_restate_content", lambda *a, **k: None)
+
+    def push_off(page, **kwargs):
+        page.parent.update_stream(page.get_contents()[0], b"BT /F1 12 Tf 72 5000 Td (bravo) Tj ET")
+        for annot in list(page.annots()):
+            page.delete_annot(annot)
+
+    monkeypatch.setattr(pymupdf.Page, "apply_redactions", push_off)
+    src = _pdf(tmp_path / "src.pdf", b"BT /F1 12 Tf 72 700 Td (bravo) Tj ET")
+    with PdfDocument.open(src) as doc, pytest.raises(redaction.TextNotRemoved):
+        doc.replace_text(0, doc.text_spans(0)[0], "")
+
+
+def test_deleting_a_form_field_value_is_refused(tmp_path):
+    """A field's value is not page text, so deleting it here cannot work. It
+    used to be reported as deleted."""
+    path = tmp_path / "field.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    widget = pymupdf.Widget()
+    widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+    widget.field_name, widget.field_value = "name", "secret"
+    widget.rect, widget.text_fontsize = pymupdf.Rect(72, 100, 250, 116), 11
+    page.add_widget(widget)
+    doc.save(str(path))
+    doc.close()
+    with PdfDocument.open(path) as pdoc:
+        span = next(s for s in pdoc.text_spans(0) if s.text == "secret")
+        with pytest.raises(redaction.TextNotRemoved):
+            pdoc.replace_text(0, span, "")
+
+
+def test_a_box_over_a_form_field_can_still_be_deleted(tmp_path):
+    """The field's letters are near the box but no redaction can take them, so
+    they must not count as letters it took."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 300), "secret", fontname="helv")
+    widget = pymupdf.Widget()
+    widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+    widget.field_name, widget.field_value = "name", "secret"
+    widget.rect, widget.text_fontsize = pymupdf.Rect(72, 100, 250, 116), 11
+    page.add_widget(widget)
+    doc.save(str(tmp_path / "field.pdf"))
+    doc.close()
+    with PdfDocument.open(tmp_path / "field.pdf") as pdoc:
+        pdoc.insert_text(0, (76, 113), "set", style=TextStyle(code="helv", size=9))
+        box = next(s for s in pdoc.text_spans(0) if s.text == "set")
+        pdoc.replace_text(0, box, "")
+        assert sorted(s.text for s in pdoc.text_spans(0)) == ["secret", "secret"]

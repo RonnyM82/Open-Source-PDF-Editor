@@ -19,12 +19,18 @@ handles, and only on a page that uses them. The rewrite must leave the page
 drawing exactly the same; if it does not, it is thrown away. EVERY redaction in
 pdfcore goes through here. Drop a rewrite once upstream fixes its fault (the
 tests in tests/test_redaction.py say which is which).
+
+A page that cannot be read, or whose rewrite is thrown away, is redacted
+without the workaround. So every text removal is also CHECKED:
+:class:`RemovalCheck` compares the page's own text before and after, and raises
+:class:`TextNotRemoved` when any removed text is still there.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections import Counter
+from collections.abc import Iterable, Iterator, Sequence
 
 import pymupdf
 from pymupdf import mupdf
@@ -61,6 +67,109 @@ def apply(page: pymupdf.Page, *, images: int, graphics: int, text: int) -> None:
     """``page.apply_redactions`` with the filter faults worked around."""
     _restate_content(page, split_strings=text != pymupdf.PDF_REDACT_TEXT_NONE)
     page.apply_redactions(images=images, graphics=graphics, text=text)
+
+
+# --- is it really gone? ------------------------------------------------------
+
+# How far a glyph may shift in a rewrite and still be the same glyph (points).
+_SAME_PLACE = 0.5
+# Like the app's own text extraction, but keeping text that is off the page:
+# a leftover pushed out of view is still in the file.
+_CHECK_FLAGS = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_MEDIABOX_CLIP
+
+
+class TextNotRemoved(ValueError):
+    """Removed text is still on the page. The page HAS been altered by then:
+    the caller must restore it (the app's undo command does)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This text couldn't be fully removed from the page without leaving some "
+            "of it behind or disturbing the text around it, so nothing was changed."
+        )
+
+
+def _content_spans(page: pymupdf.Page) -> list[dict]:
+    """Spans drawn by the page's own content; comments and form fields are not
+    part of it, and no redaction can remove text from them."""
+    # Unbounded, or the extraction leaves out what is off the page.
+    text_page = mupdf.FzStextPage(mupdf.FzRect(mupdf.FzRect.Fixed_INFINITE))
+    options = mupdf.FzStextOptions()
+    options.flags = _CHECK_FLAGS
+    device = mupdf.fz_new_stext_device(text_page, options)
+    native = page.this
+    if not isinstance(native, mupdf.FzPage):
+        native = native.super()
+    mupdf.fz_run_page_contents(native, device, mupdf.FzMatrix(), mupdf.FzCookie())
+    mupdf.fz_close_device(device)
+    blocks = pymupdf.TextPage(text_page).extractRAWDICT()["blocks"]
+    return [s for block in blocks for line in block.get("lines", ()) for s in line["spans"]]
+
+
+def _places(spans: Iterable[dict]) -> dict[str, list[tuple[float, float]]]:
+    """Where each visible character is drawn."""
+    places: dict[str, list[tuple[float, float]]] = {}
+    for span in spans:
+        for char in span["chars"]:
+            if char["c"].strip():
+                places.setdefault(char["c"], []).append(tuple(char["origin"]))
+    return places
+
+
+class RemovalCheck:
+    """Counts the page's characters around ONE text redaction.
+
+    Create it before the redaction, and call :meth:`verify` right after, before
+    anything is put back. Every character may then be there at most as often as
+    before, less the removed ones and less the bystanders the redaction took
+    with them. Counting is what allows for the same words elsewhere, and it
+    also finds text that stayed in the file but moved.
+    """
+
+    def __init__(
+        self,
+        page: pymupdf.Page,
+        removed: Sequence[tuple[str, tuple[float, float, float, float]]],
+        bystanders: Iterable[tuple[str, tuple[float, float]]],
+    ) -> None:
+        """``removed``: (text, bbox) of each removed span. ``bystanders``:
+        (character, origin) of other glyphs the redaction may take."""
+        spans = _content_spans(page)
+        self._before = _places(spans)
+        self._bystanders = list(bystanders)
+        found = Counter(
+            char["c"]
+            for span in spans
+            if any(
+                all(abs(a - b) <= 0.6 for a, b in zip(span["bbox"], bbox, strict=True))
+                for _, bbox in removed
+            )
+            for char in span["chars"]
+        )
+        # The larger of the two: text drawn twice in one place is found twice,
+        # and a form field's value is not found at all.
+        self._removed = found | Counter("".join(text for text, _ in removed))
+
+    def verify(self, page: pymupdf.Page) -> None:
+        """Raise :class:`TextNotRemoved` if any removed text is still there."""
+        after = _places(_content_spans(page))
+
+        def is_at(places: dict, char: str, origin: tuple[float, float]) -> bool:
+            return any(
+                abs(x - origin[0]) <= _SAME_PLACE and abs(y - origin[1]) <= _SAME_PLACE
+                for x, y in places.get(char, ())
+            )
+
+        # A comment's or form field's letters were never in the content.
+        taken = Counter(
+            char
+            for char, origin in self._bystanders
+            if is_at(self._before, char, origin) and not is_at(after, char, origin)
+        )
+        for char in after.keys() | {c for c in self._removed if c.strip()}:
+            allowed = len(self._before.get(char, ())) - self._removed[char] - taken[char]
+            if len(after.get(char, ())) > allowed:
+                raise TextNotRemoved
 
 
 # --- content stream tokens ---------------------------------------------------

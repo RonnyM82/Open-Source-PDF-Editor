@@ -17,28 +17,11 @@ This product bundles the following third-party components:
     License: GNU AGPL-3.0
     The native PDF engine, shipped inside the PyMuPDF package.
 
-- PyMuPDF Layout and PyMuPDF4LLM
-    License: GNU AGPL-3.0
-    Page-layout analysis code and its model files, part of the PyMuPDF
-    package since version 2.0. Bundled with it; this app does not use them.
-
-- NumPy  (https://numpy.org/)
-    License: BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0
-    Required by PyMuPDF (transitive dependency). Its Windows package
-    includes the OpenBLAS library (BSD-3-Clause) and the GCC runtime
-    libraries (GPL-3.0 WITH GCC Runtime Library Exception).
-
-- PyYAML  (https://pyyaml.org/)
-    License: MIT
-    Required by PyMuPDF (transitive dependency).
-
-- psutil  (https://github.com/giampaolo/psutil)
-    License: BSD-3-Clause
-    Required by PyMuPDF (transitive dependency).
-
-  PyMuPDF also installs ONNX Runtime (MIT), FlatBuffers (Apache-2.0),
-  Protocol Buffers (BSD-3-Clause), NetworkX (BSD-3-Clause) and tabulate
-  (MIT) in a development environment. Packaged builds do not include them.
+  A development environment also gets packages PyMuPDF requires but this app
+  does not use: PyMuPDF Layout and PyMuPDF4LLM (AGPL-3.0), NumPy (BSD-3-Clause
+  and others), PyYAML (MIT), psutil (BSD-3-Clause), ONNX Runtime (MIT),
+  FlatBuffers (Apache-2.0), Protocol Buffers (BSD-3-Clause), NetworkX
+  (BSD-3-Clause) and tabulate (MIT). Packaged builds do not include them.
 
 - PySide6 / Qt for Python  (https://www.qt.io/qt-for-python)
     License: GNU LGPL-3.0

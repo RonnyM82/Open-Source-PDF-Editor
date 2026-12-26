@@ -1,11 +1,11 @@
 # Form filling
 
-Status: **APPROVED. F1 is done** and released as version 0.12.1 (2026-12-26). **F2 is
-built** as version 0.12.3 but is not published. It is waiting for Scott to try the packaged
-app, including signing with his real certificate. No form filling has been built. Scott's
-three decisions are in section 8. **F3 is done** on the branch `feat/pymupdf-2`: the app moves
-to PyMuPDF 2.2. It is not merged, because 0.12.3 has to be published first. The
-next step after that is F4.
+Status: **APPROVED. F1 is done** and released as version 0.12.1 (2026-12-26). **F2 and F3
+are done** and built together as version 0.12.4, on the branch `feat/pymupdf-2`. They are
+not merged or published. Scott will try the 0.12.4 build first, including signing with his
+real certificate. **Version 0.12.3 was never published on its own.** Its changes (F2) ship
+in 0.12.4. No form filling has been built. Scott's three decisions are in section 8. The
+next step after the release is F4.
 
 This plan covers filling in the fields of an existing PDF form: text boxes, tick
 boxes, radio buttons, drop-downs and the totals a form works out for itself. It
@@ -321,7 +321,7 @@ These points came up along the way:
   packages were unpacked instead, into
   `%LOCALAPPDATA%\Programs\Python\Python3.13.17`. Windows does not know about
   that copy, so `python` and `py` still start 3.13.3.
-- The old environment is kept as `.venv-3.13.3`. It can be deleted once 0.12.3 is
+- The old environment is kept as `.venv-3.13.3`. It can be deleted once 0.12.4 is
   published.
 - `scripts/build.ps1` stops at the known test failure on this computer. The lint
   and test scripts were run separately first, and the build was then run with
@@ -330,7 +330,7 @@ These points came up along the way:
 
 Not checked yet: signing with the real certificate, resizing and docking the
 window, printing to a real printer, and the dropdown buttons. Scott will try
-these in the packaged app before 0.12.3 is published.
+these in the 0.12.4 build instead, because 0.12.3 was never published on its own.
 
 ### PyMuPDF 2.x
 
@@ -427,27 +427,62 @@ fix, the totals for text, position and appearance on 2.2 are the same as on
   `tests/test_imageedit.py`. The ones for the macron, deleted text and stretched
   image faults were run on the old code first, and failed.
 - PyMuPDF now brings a page-layout analyser with it, which this app does not use.
-  That is where the extra size comes from. Leaving it out of the package would
-  probably win most of it back. This has not been tried.
+  That is where the extra size came from. It is now left out of the package.
 
-#### The build
+#### Checking that deleted text is really gone
 
-After the changes, 1452 tests pass, 4 are skipped and only the known one fails.
-The packaged app and its installer were built on the branch, and all four checks
-on the packaged app passed: opening and printing, text recognition with and
-without a misleading Windows setting, and signing. The installer grew from 94 MB to
-139 MB, and the portable zip from 137 MB to 191 MB.
+The step in `redaction.py` gives up on a page it cannot read, or when its rewrite
+would change the page. The deletion then used to go ahead without the protection
+and without a word. On such a page MuPDF can still leave the text behind.
 
-This build is still numbered 0.12.3, because the number only goes up when the
-branch is merged. It is in the branch's own folder, separate from the 0.12.3
-build Scott is testing. On 2026-12-26 the latest version on GitHub was 0.12.2.
-Once 0.12.3 is published, the steps left are to raise the version, rebuild,
-recheck, merge, and draft the release notes.
+Every text deletion, edit, move and restyle now checks the page straight after
+the removal and before anything is put back. It counts each character the page
+draws, including text outside the visible page. No character may appear more
+often than it did before, less the ones removed. Counting is what allows for the
+same words elsewhere on the page. If any text is left, the app undoes the change
+and says the text couldn't be fully removed.
+
+The new tests failed on the code before this change. Two of them force the step
+to give up: one with a page it cannot read, and one with a rewrite that changes
+the page. On the sample files, every edit to page text still goes through as
+before. The only refusals are 24 attempts to delete a value inside a form field
+(23 on the loan form and 1 on the tax form), which the app used to report as
+deleted although the value stayed.
+
+The check looks at what the page draws. It does not search the rest of the file,
+such as the document's title or bookmarks.
+
+#### Leaving out the page-layout analyser
+
+PyMuPDF's page-layout analyser is no longer in the packaged app. NumPy, PyYAML and
+psutil went with it, because nothing else in the app uses them. The full test
+suite also passes with all of them blocked, apart from the single-instance
+tests, which were not part of that run, and the one known failure.
+
+| | 0.12.3 (PyMuPDF 1.28.0) | PyMuPDF 2.2, everything in | 0.12.4 |
+|---|---|---|---|
+| Installed app | 343 MB | 431 MB | 350 MB |
+| Installer | 94 MB | 139 MB | 95 MB |
+| Portable zip | 137 MB | 191 MB | 138 MB |
+
+#### The 0.12.4 build
+
+1469 tests pass, 4 are skipped and only the known one fails. All four checks on the
+packaged app pass: opening and printing, text recognition with and without a
+misleading Windows setting, and signing.
+
+Scott still has to try the build. That includes what was waiting from 0.12.3:
+signing with the real certificate, resizing and docking the window, printing to a
+real printer, and the dropdown buttons. When he says yes, the steps left are to
+merge, push, draft the release notes for everything since 0.12.2, and publish.
 
 #### Still open
 
-- Deleting a value shown inside a form field still leaves it there, on every
-  version. F4 and F6 deal with it by keeping the text editor away from fields.
+- A value shown inside a form field cannot be deleted with the text tools. The app
+  now says so. F4 and F6 deal with it by keeping the text editor away from fields.
+- Deleting or editing text underneath a comment copies the comment's words onto the
+  page itself, where they print. The comment stays as well. This was found on
+  2026-12-26 and is older than this work. It has not been fixed.
 - PyMuPDF has open reports of deletion missing a letter with one unusual kind of
   font (issue 4944), and of hidden text making later text invisible (issue 5314).
   Neither was seen in the samples. Neither was tested here.
@@ -459,8 +494,8 @@ Each milestone is a separate change with its own tests, committed when green.
 | Code | What gets done | Finished when |
 |---|---|---|
 | F1 (done 2026-12-26) | Fix Extract, Split and Reorder. | Tests save and reopen a generated form after each command, and every field is still there, both in the output and in the open document. |
-| F2 (built 2026-12-26, waiting for Scott's check) | Install the low-risk updates and Python 3.13.17. | The full suite matches the current result, the packaged app passes its checks, and signing works with the real certificate. |
-| F3 (done 2026-12-26, not merged) | Compare PyMuPDF 2.2 and 2.3, then upgrade to the better one. | Macrons draw correctly, deleted text is really gone, stretched images keep their shape, the full suite passes and the packaged size is recorded. |
+| F2 (built 2026-12-26, ships in 0.12.4 after Scott's check) | Install the low-risk updates and Python 3.13.17. | The full suite matches the current result, the packaged app passes its checks, and signing works with the real certificate. |
+| F3 (done 2026-12-26, ships in 0.12.4, not merged) | Compare PyMuPDF 2.2 and 2.3, then upgrade to the better one. | Macrons draw correctly, deleted text is really gone, stretched images keep their shape, the full suite passes and the packaged size is recorded. |
 | F4 | Build the form engine, `forms.py`. | Every field type fills, clears, saves and reopens correctly. All 21 loan form totals are right, including with drop-downs left unchosen. |
 | F5 | Check files filled by the engine in Acrobat Reader and a browser. | Values, totals, dates and macrons look right in both. Any differences are recorded here before the screen work starts. |
 | F6 | Build the screen work: clicking, typing, Tab, undo, permissions and printing. | Both samples can be filled from start to finish using only the keyboard and mouse. |

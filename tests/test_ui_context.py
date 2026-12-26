@@ -6,6 +6,7 @@ dispatch methods it routes to are tested directly, like the E9.2 image menu.
 
 from __future__ import annotations
 
+import pymupdf
 import pytest
 
 pytest.importorskip("PySide6")
@@ -336,5 +337,37 @@ def test_context_dispatch_methods_gate_on_read_only(qapp, quote_pdf, sample_png,
         assert view.undo_stack.count() == 0
         priced = [s for s in view.document.text_spans(0) if s.text.strip() == quote_pdf.price]
         assert len(priced) == 1
+    finally:
+        window.close()
+
+
+def test_text_that_will_not_go_is_put_back_with_a_plain_message(qapp, tmp_path):
+    """The page below cannot be made safe to delete from (its last number has
+    no operator), and MuPDF leaves the deleted line in it."""
+    path = tmp_path / "leaky.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 100), "seed", fontname="helv")
+    name = page.get_fonts()[0][4].encode()
+    doc.update_stream(
+        page.get_contents()[0],
+        b"BT /%s 12 Tf 72 714 Td 0 -14 TD (alpha) Tj (bravo) ' (charlie) ' ET 5" % name,
+    )
+    doc.save(str(path))
+    doc.close()
+    window = MainWindow()
+    try:
+        window.open_path(path)
+        view = window.active_view
+        view.set_edit_mode(True)
+        warnings = []
+        view.editWarning.connect(warnings.append)
+        before = view.document.text_spans(0)
+        (para,) = view.document.paragraphs(0)
+        view._delete_paragraph_at(0, para)
+        assert view.document.text_spans(0) == before
+        assert view.undo_stack.count() == 0
+        assert not view.dirty
+        assert len(warnings) == 1 and "couldn't be fully removed" in warnings[0]
     finally:
         window.close()

@@ -85,6 +85,17 @@ a = Analysis(
         "PySide6.QtCharts",
         "PySide6.QtDataVisualization",
         "tkinter",
+        # PyMuPDF 2.x's page-layout analyser, which this app never calls, and
+        # the packages only it needs (pymupdf looks for it lazily, so the
+        # engine is complete without it). See _unused_layout below for its data.
+        "pymupdf.layout",
+        "pymupdf4llm",
+        "onnxruntime",
+        "networkx",
+        "numpy",
+        "psutil",
+        "tabulate",
+        "yaml",
     ],
     noarchive=False,
 )
@@ -101,6 +112,18 @@ a.binaries = [
         and not dest.replace("/", "\\").lower().startswith("tesseract\\")
     )
 ]
+
+# hook-pymupdf collects ALL of pymupdf's data files, so excluding the layout
+# module above still leaves its models (~49 MB) behind.
+_unused_layout = "pymupdf\\layout\\"
+
+
+def _needed(entry):
+    return not entry[0].replace("/", "\\").lower().startswith(_unused_layout)
+
+
+a.binaries = [entry for entry in a.binaries if _needed(entry)]
+a.datas = [entry for entry in a.datas if _needed(entry)]
 
 pyz = PYZ(a.pure)
 

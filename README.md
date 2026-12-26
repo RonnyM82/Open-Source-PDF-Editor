@@ -375,9 +375,8 @@ Apache-2.0), and **Jinja2** (BSD-3-Clause), plus — for OCR — **pytesseract**
 engine (Apache-2.0) shipped as a bundled asset in packaged builds. Digital
 signing brings **pyHanko** (MIT) and **cryptography** (Apache-2.0 OR
 BSD-3-Clause) with their dependency stack, which includes **aiohttp**
-(Apache-2.0 AND MIT). PyMuPDF itself brings **NumPy** (BSD-3-Clause and others),
-**PyYAML** (MIT) and **psutil** (BSD-3-Clause). Full third-party attribution and
-licences are in [NOTICE](NOTICE).
+(Apache-2.0 AND MIT). Full third-party attribution and licences are in
+[NOTICE](NOTICE).
 
 This is a desktop application, not a network service, so the AGPL's section 13
 network-interaction clause is not triggered; the standard copyleft obligations of
