@@ -242,6 +242,7 @@ class DocumentView(QWidget):
         self._word_click_index: int | None = None
 
         self._canvas = PageCanvas(self)
+        self._redraws_held = False
         self._canvas.renderNeeded.connect(self._on_render_needed)
         self._canvas.pointActivated.connect(self._on_point_activated)
         self._canvas.insertPointSelected.connect(self._on_insert_point)
@@ -4212,7 +4213,16 @@ class DocumentView(QWidget):
         maps render pixels 1:1 to device pixels at rest — no resampling."""
         return min(zoom * self._canvas.devicePixelRatioF(), _MAX_RENDER_ZOOM)
 
+    def hold_redraws(self, hold: bool) -> None:
+        """While printing, the document's comments are hidden. A page drawn then
+        would be shown, and kept, without them."""
+        self._redraws_held = hold
+        if not hold:
+            self._on_render_needed(self._canvas.zoom)
+
     def _on_render_needed(self, zoom: float) -> None:
+        if self._redraws_held:
+            return
         render_zoom = self._render_zoom_for(zoom)
         if abs(render_zoom - self._canvas.render_zoom) > 1e-9:
             self._canvas.update_pixmap(

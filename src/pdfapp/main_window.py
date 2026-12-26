@@ -210,6 +210,8 @@ class MainWindow(QMainWindow):
         self._update_checked = False
         self._about_dialog = None  # the open About dialog, when there is one
         self._updating = False  # an upgrade is mid-flight (re-entrancy guard)
+        self._printing = False  # the window answers meanwhile, but must not change
+        self._arrived: list[str] = []  # files another launch sent while printing
         self._update_checker = UpdateChecker(self)
         self._update_checker.finished.connect(self._on_update_found)
         self._update_checker.failed.connect(self._on_update_check_failed)
@@ -1551,6 +1553,10 @@ class MainWindow(QMainWindow):
         routes here instead of starting a second window. Empty `paths` = a bare
         re-launch (Start-menu / no file): just raise the window.
         """
+        if self._printing:
+            # A password prompt would be stuck behind the progress box.
+            self._arrived += paths
+            return
         for p in paths:
             self.open_path(Path(p))
         self.bring_to_front()
@@ -2626,7 +2632,16 @@ class MainWindow(QMainWindow):
         dialog.previewRequested.connect(lambda: show_preview(self, view.document, dialog.options()))
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._print_options = dialog.options()  # remember the choices
-            print_document(self, view.document, self._print_options)
+            self._printing = True
+            view.hold_redraws(True)
+            try:
+                print_document(self, view.document, self._print_options)
+            finally:
+                self._printing = False
+                view.hold_redraws(False)
+                if self._arrived:
+                    arrived, self._arrived = self._arrived, []
+                    QTimer.singleShot(0, lambda: self.handle_external_open(arrived))
 
     # --- file-level operations (produce new files) ----------------------
     def merge_documents(self) -> None:
@@ -3146,6 +3161,9 @@ class MainWindow(QMainWindow):
         # Prompt for each dirty document before the window closes. Only when
         # actually shown to a user — offscreen tests never call show(), so this
         # stays non-blocking there.
+        if self._printing:
+            event.ignore()
+            return
         if self.isVisible():
             for view in self._views():
                 self._tabs.setCurrentWidget(view)  # show which doc we're asking about
