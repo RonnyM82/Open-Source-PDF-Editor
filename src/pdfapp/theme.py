@@ -206,8 +206,14 @@ QToolBar QSpinBox, QToolBar QDoubleSpinBox {{
    centred number field (its up/down buttons are gone; the chevrons and
    PgUp/PgDn step pages) with the total reading as its other half.
    qt-material gives every spinbox padding-left: 16px, which shoved the
-   centred value right of centre — zero it out. */
+   centred value right of centre — zero it out. The buttons are hidden
+   HERE, not with setButtonSymbols(NoButtons): on PySide6 6.11.3 that
+   squeezes the number of a styled spinbox to 1px, so it can't be seen. */
 QToolBar QSpinBox#page_spin {{ min-width: 44px; padding-left: 0px; padding-right: 0px; }}
+QToolBar QSpinBox#page_spin::up-button, QToolBar QSpinBox#page_spin::down-button,
+QToolBar QSpinBox#page_spin::up-arrow, QToolBar QSpinBox#page_spin::down-arrow {{
+    width: 0px; height: 0px; border: none; image: none;
+}}
 QLabel#page_total {{ padding: 0px 8px 0px 2px; color: {tab_fg_dim}; }}
 
 /* Combo dropdowns: ALWAYS a list opening BELOW the control. Fusion's
