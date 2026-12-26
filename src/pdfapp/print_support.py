@@ -9,13 +9,16 @@ That printer-DPI render is what makes output crisp.
 
 from __future__ import annotations
 
+import ctypes
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEventLoop, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QIntValidator, QPageLayout, QPageSize, QPainter
 from PySide6.QtPrintSupport import QPrintDialog, QPrinter, QPrintPreviewWidget
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -29,6 +32,7 @@ from PySide6.QtWidgets import (
     QToolBar,
     QVBoxLayout,
 )
+from shiboken6 import getCppPointer
 
 from pdfapp import icons
 from pdfapp.qt_image import rendered_page_to_qimage
@@ -40,7 +44,7 @@ from pdfcore.document import PdfDocument
 _PREVIEW_DPI = 150
 
 # Microsoft Print to PDF asks for 1200 dpi. One A4 page is then 140 million pixels
-# and froze the window for 5 seconds. 600 is what a good laser printer resolves.
+# and takes seconds. 600 is what a good laser printer resolves.
 _SHARPEST_DPI = 600
 
 # Common paper sizes offered in the Print dialog (label, QPageSize id).
@@ -138,11 +142,13 @@ def render_onto(
     options: PrintOptions,
     cache: RenderCache | None = None,
     progress: Callable[[int], bool] | None = None,
+    finish: Callable[[QPainter], object] = QPainter.end,
 ) -> None:
     """Paint every page of ``doc`` onto ``printer``. Shared by print and preview.
 
     ``progress`` is called with each page's index before it is drawn. False
-    cancels the print job.
+    cancels the print job. ``finish`` ends the painter, with the document already
+    back to normal.
 
     ``cache`` (UI-side, keyed ``(index, dpi, gray)``) lets preview reuse renders
     across the repeated paintRequested calls it makes on zoom/resize/navigate.
@@ -195,12 +201,48 @@ def render_onto(
             painter.drawImage(QRectF(x, y, w, h), img)
             # img goes out of scope each iteration -> peak memory ~ one page.
     finally:
-        painter.end()
         try:
             doc.restore_form_after_print(hidden_fields)
         finally:
-            if hidden_for_print:
-                doc.set_comments_hidden(False)
+            try:
+                if hidden_for_print:
+                    doc.set_comments_hidden(False)
+            finally:
+                finish(painter)
+
+
+def _end_painting(painter: QPainter) -> bool:
+    """``painter.end()``, with the rest of Python free to run meanwhile.
+
+    PySide keeps Python locked during ``end()``, which stops every thread. ctypes
+    unlocks it, so this calls the same Qt function through ctypes. False when the
+    function isn't there and the plain call was used.
+    """
+    try:
+        end = ctypes.CDLL("Qt6Gui.dll")["?end@QPainter@@QEAA_NXZ"]
+        end.argtypes, end.restype = [ctypes.c_void_p], ctypes.c_bool
+        pointer = getCppPointer(painter)[0]
+    except (OSError, AttributeError, TypeError):
+        painter.end()
+        return False
+    end(pointer)
+    return True
+
+
+def _close_job(painter: QPainter) -> None:
+    """End a print job without freezing the window.
+
+    Windows takes 2 to 7 seconds over this for Microsoft Print to PDF, even for a
+    blank page. It happens on another thread while this one keeps answering. Clicks
+    and keys wait until it is done.
+    """
+    worker = threading.Thread(target=_end_painting, args=(painter,), name="close print job")
+    loop, timer = QEventLoop(), QTimer()
+    timer.timeout.connect(lambda: worker.is_alive() or loop.quit())
+    worker.start()
+    timer.start(30)
+    loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+    worker.join()  # the loop also ends when the app is told to quit
 
 
 def _render_page(
@@ -241,8 +283,19 @@ def print_document(parent, doc: PdfDocument, options: PrintOptions) -> None:
         first = replace(options, page_size_id=None) if same else options
         apply_page_setup(printer, first, doc.page_size(0))
         box = _progress_box(parent, doc.page_count)
+
+        def finish(painter: QPainter) -> None:
+            _show_finishing(box)
+            _close_job(painter)
+
         try:
-            render_onto(printer, doc, options, progress=lambda i: _show_page_number(box, i))
+            render_onto(
+                printer,
+                doc,
+                options,
+                progress=lambda i: _show_page_number(box, i),
+                finish=finish,
+            )
         finally:
             box.reset()  # or it appears a second later, with nothing left to do
             box.deleteLater()
@@ -260,8 +313,14 @@ def _progress_box(parent, pages: int) -> QProgressDialog:
 
 def _show_page_number(box: QProgressDialog, index: int) -> bool:
     box.setLabelText(f"Printing page {index + 1} of {box.maximum()}...")
-    box.setValue(index)
+    box.setValue(index)  # lets the window answer, but only once the box is up
+    QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
     return not box.wasCanceled()
+
+
+def _show_finishing(box: QProgressDialog) -> None:
+    box.setLabelText("Finishing the print job...")
+    box.setCancelButton(None)  # too late to cancel
 
 
 def _printer_name(printer: QPrinter) -> str:
@@ -280,7 +339,12 @@ def _build_preview_dialog(parent, doc: PdfDocument, options: PrintOptions) -> Pr
         printer.setResolution(_PREVIEW_DPI)
     cache = RenderCache(capacity=64, max_cost=64 * 1024 * 1024)
     dialog = PrintPreviewDialog(printer, parent)
-    dialog.preview_widget.paintRequested.connect(lambda p: render_onto(p, doc, options, cache))
+
+    def paint(target: QPrinter) -> None:
+        finish = _close_job if dialog.printing else QPainter.end
+        render_onto(target, doc, options, cache, finish=finish)
+
+    dialog.preview_widget.paintRequested.connect(paint)
     return dialog
 
 
@@ -316,6 +380,7 @@ class PrintPreviewDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Print preview")
         self.resize(1080, 760)
+        self.printing = False  # True while painting to the printer, not the screen
         self._printer = printer  # the preview widget borrows it; keep it alive
         self._preview = QPrintPreviewWidget(printer, self)
         self._preview.previewChanged.connect(self._sync_from_preview)
@@ -508,6 +573,7 @@ class PrintPreviewDialog(QDialog):
         # Prints via the preview's capped printer, then closes — exactly what
         # the stock QPrintPreviewDialog's print button did. Full-resolution
         # printing stays on File > Print.
+        self.printing = True
         self._preview.print_()
         self.accept()
 

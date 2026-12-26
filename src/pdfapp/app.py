@@ -71,13 +71,16 @@ def _print_smoke(doc: PdfDocument, out_path: str) -> bool:
     """Render the document to a PDF via the print pipeline; return True if written."""
     from PySide6.QtPrintSupport import QPrinter
 
-    from pdfapp.print_support import PrintOptions, render_onto
+    from pdfapp.print_support import PrintOptions, _end_painting, render_onto
 
     printer = QPrinter(QPrinter.PrinterMode.HighResolution)
     printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
     printer.setOutputFileName(out_path)
     printer.setResolution(150)
-    render_onto(printer, doc, PrintOptions())
+    background = []  # was the job closed in the way that doesn't freeze the window
+    render_onto(printer, doc, PrintOptions(), finish=lambda p: background.append(_end_painting(p)))
+    if background != [True]:
+        raise RuntimeError("Qt's function for ending a print job was not found")
     return Path(out_path).exists()
 
 

@@ -683,9 +683,12 @@ The complete run on the packaged app then found five more, fixed in 0.12.4 as we
   the page was clicked.
 - Esc did not cancel a tool chosen from a menu until the page was clicked.
 - A bulleted line could wrap in the middle of a word while it was being edited.
-- Printing to Microsoft Print to PDF froze the window for five seconds a page. It asks
-  for four times the detail a laser printer can show. The app now draws less, and a
-  longer job shows its progress and can be cancelled.
+- Printing to Microsoft Print to PDF froze the window for about five seconds. Drawing
+  less detail was tried first and did not cure it. Windows takes 2 to 7 seconds to close
+  that kind of job, even for a blank page. The app now closes it in the background, and
+  a longer job shows its progress and can be cancelled. The first version of that fix
+  passed a test that used a stand-in printer and failed on the real one, so there is now
+  a test that prints to the real PDF printer.
 
 One more was new since 0.12.2 and was caught before release: PySide6 6.11.3 left the
 page number box in the toolbar blank.
