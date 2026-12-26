@@ -675,6 +675,18 @@ A review of the whole change then found four more, which are also fixed in 0.12.
 - A command that was waiting for a click on an image or a comment when the file was
   saved could act on a different one afterwards. A save now cancels it.
 
+The complete run on the packaged app then found five more, fixed in 0.12.4 as well:
+
+- Text written in an embedded font read back with a different hyphen, so no program
+  could find "C-Thru" by searching once a macron had been added to that text.
+- After an edit was finished, keys such as Page Down and Ctrl+Delete did nothing until
+  the page was clicked.
+- Esc did not cancel a tool chosen from a menu until the page was clicked.
+- A bulleted line could wrap in the middle of a word while it was being edited.
+- Printing to Microsoft Print to PDF froze the window for five seconds a page. It asks
+  for four times the detail a laser printer can show. The app now draws less, and a
+  longer job shows its progress and can be cancelled.
+
 One more was new since 0.12.2 and was caught before release: PySide6 6.11.3 left the
 page number box in the toolbar blank.
 
