@@ -351,3 +351,90 @@ def test_picking_another_printer_keeps_paper_and_direction(
     with pymupdf.open(out) as printed:
         width, height = printed[0].rect.width, printed[0].rect.height
     assert (round(width), round(height)) == (842, 595)
+
+
+@pytest.mark.parametrize(("asked", "drawn"), [(1200, 600), (300, 300)])
+def test_a_page_is_never_drawn_finer_than_600_dpi(qapp, multipage_pdf, tmp_path, asked, drawn):
+    """Print to PDF asks for 1200, which froze the window for 5 seconds a page."""
+    from pdfapp.print_support import PrintOptions, render_onto
+
+    with PdfDocument.open(multipage_pdf) as doc:
+        used, original = [], doc.render_page_at_dpi
+
+        def noting(index, dpi, gray=False):
+            used.append(dpi)
+            return original(index, 40, gray=gray)
+
+        doc.render_page_at_dpi = noting
+        render_onto(_pdf_printer(tmp_path / "a.pdf", asked), doc, PrintOptions())
+        assert set(used) == {drawn}
+
+
+def test_the_same_size_on_paper_whatever_the_dpi(qapp, tmp_path):
+    from pdfapp.print_support import PrintOptions, render_onto
+
+    raw = pymupdf.open()
+    raw.new_page(width=400, height=400).draw_rect((40, 60, 240, 160), fill=(0, 0, 0))
+    raw.save(tmp_path / "in.pdf")
+    boxes = []
+    with PdfDocument.open(tmp_path / "in.pdf") as doc:
+        for dpi in (600, 1200):
+            out = tmp_path / f"{dpi}.pdf"
+            render_onto(_pdf_printer(out, dpi), doc, PrintOptions(fit="actual"))
+            with pymupdf.open(out) as made:
+                pix = made[0].get_pixmap(dpi=144, colorspace=pymupdf.csGRAY)
+                dark = [i for i, v in enumerate(pix.samples) if v < 100]
+                xs = [i % pix.stride for i in dark]
+                boxes.append((min(xs), max(xs), dark[0] // pix.stride, dark[-1] // pix.stride))
+    assert boxes[0] == pytest.approx(boxes[1], abs=1)
+    assert boxes[0][1] - boxes[0][0] == pytest.approx(400, abs=2)
+
+
+def test_printing_can_be_cancelled_between_pages(qapp, multipage_pdf, tmp_path):
+    from pdfapp.print_support import PrintOptions, render_onto
+
+    with PdfDocument.open(multipage_pdf) as doc:
+        seen = []
+
+        def progress(index):
+            seen.append(index)
+            return index < 2
+
+        render_onto(_pdf_printer(tmp_path / "a.pdf"), doc, PrintOptions(), progress=progress)
+        assert seen == [0, 1, 2]
+        assert not doc._doc.is_closed
+
+
+def test_the_progress_box_names_the_page_and_stops_on_cancel(qapp):
+    from pdfapp.print_support import _progress_box, _show_page_number
+
+    box = _progress_box(None, 3)
+    assert _show_page_number(box, 1) and box.labelText() == "Printing page 2 of 3..."
+    box.cancel()
+    assert not _show_page_number(box, 2)
+
+
+def test_the_progress_box_never_appears_after_the_job(qapp, multipage_pdf, tmp_path, monkeypatch):
+    from PySide6.QtPrintSupport import QPrinter
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QProgressDialog
+
+    from pdfapp import print_support
+
+    class Accepts:
+        DialogCode = print_support.QPrintDialog.DialogCode
+
+        def __init__(self, printer, _parent):
+            printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+            printer.setOutputFileName(str(tmp_path / "out.pdf"))
+            printer.setResolution(72)
+
+        def exec(self):
+            return self.DialogCode.Accepted
+
+    monkeypatch.setattr(print_support, "QPrintDialog", Accepts)
+    with PdfDocument.open(multipage_pdf) as doc:
+        print_support.print_document(None, doc, print_support.PrintOptions())
+        QTest.qWait(1300)
+    boxes = [w for w in qapp.topLevelWidgets() if isinstance(w, QProgressDialog)]
+    assert not any(w.isVisible() for w in boxes)

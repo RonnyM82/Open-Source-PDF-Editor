@@ -172,6 +172,40 @@ def test_ctrl_delete_in_a_text_box_deletes_a_word_not_the_page(
         window.close()
 
 
+@pytest.mark.parametrize(
+    "command", ["begin_place_signature", "begin_highlight", "begin_insert_comment"]
+)
+def test_esc_cancels_a_tool_chosen_from_a_menu(qapp, multipage_pdf, command):
+    """The page lacked the keyboard until it was clicked, so Esc went nowhere."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    window = MainWindow()
+    try:
+        window.open_path(multipage_pdf)
+        window.show()
+        view = window.active_view
+        window._page_spin.setFocus()
+        qapp.processEvents()
+        getattr(view, command)()
+        assert view.armed_action
+        QTest.keyClick(qapp.focusWidget(), Qt.Key.Key_Escape)
+        assert not view.armed_action
+    finally:
+        window.hide()
+        window.close()
+
+
+def test_the_opening_hint_goes_once_a_document_is_open(qapp, multipage_pdf):
+    window = MainWindow()
+    try:
+        assert "Open a PDF" in window.statusBar().currentMessage()
+        window.open_path(multipage_pdf)
+        assert "Open a PDF" not in window.statusBar().currentMessage()
+    finally:
+        window.close()
+
+
 @pytest.mark.parametrize("keep", [True, False])
 def test_the_page_has_the_keyboard_back_after_an_edit(qapp, multipage_pdf, keep):
     """The hidden editor kept it, so Ctrl+Delete and Page Down did nothing."""

@@ -9,9 +9,10 @@ That printer-DPI render is what makes output crisp.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
-from PySide6.QtCore import QRectF, QSize, Signal
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup, QIntValidator, QPageLayout, QPageSize, QPainter
 from PySide6.QtPrintSupport import QPrintDialog, QPrinter, QPrintPreviewWidget
 from PySide6.QtWidgets import (
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QLabel,
     QLineEdit,
+    QProgressDialog,
     QRadioButton,
     QToolBar,
     QVBoxLayout,
@@ -36,6 +38,10 @@ from pdfcore.document import PdfDocument
 # Preview renders are capped at this dpi so the first render per page is fast
 # and memory stays bounded; the real print job (File > Print) uses full DPI.
 _PREVIEW_DPI = 150
+
+# Microsoft Print to PDF asks for 1200 dpi. One A4 page is then 140 million pixels
+# and froze the window for 5 seconds. 600 is what a good laser printer resolves.
+_SHARPEST_DPI = 600
 
 # Common paper sizes offered in the Print dialog (label, QPageSize id).
 _PAGE_SIZES = [
@@ -131,8 +137,12 @@ def render_onto(
     doc: PdfDocument,
     options: PrintOptions,
     cache: RenderCache | None = None,
+    progress: Callable[[int], bool] | None = None,
 ) -> None:
     """Paint every page of ``doc`` onto ``printer``. Shared by print and preview.
+
+    ``progress`` is called with each page's index before it is drawn. False
+    cancels the print job.
 
     ``cache`` (UI-side, keyed ``(index, dpi, gray)``) lets preview reuse renders
     across the repeated paintRequested calls it makes on zoom/resize/navigate.
@@ -155,6 +165,9 @@ def render_onto(
         hidden_fields = doc.prepare_form_for_print()
         dpi = printer.resolution()
         for i in range(doc.page_count):
+            if progress is not None and not progress(i):
+                printer.abort()
+                return
             page_w_pt, page_h_pt = doc.page_size(i)
             if i > 0:
                 # With "auto", match the paper to this page. Qt applies a
@@ -173,7 +186,8 @@ def render_onto(
                 float(paint_rect.width()),
                 float(paint_rect.height()),
             )
-            rp = _render_page(doc, i, dpi, options.gray, cache, options.print_comments)
+            sharpness = min(dpi, _SHARPEST_DPI)
+            rp = _render_page(doc, i, sharpness, options.gray, cache, options.print_comments)
             img = rendered_page_to_qimage(rp)
             x, y, w, h = compute_target_rect(
                 target, img.width(), img.height(), page_w_pt, page_h_pt, options.fit, dpi
@@ -226,7 +240,28 @@ def print_document(parent, doc: PdfDocument, options: PrintOptions) -> None:
         same = _printer_name(printer) == offered
         first = replace(options, page_size_id=None) if same else options
         apply_page_setup(printer, first, doc.page_size(0))
-        render_onto(printer, doc, options)
+        box = _progress_box(parent, doc.page_count)
+        try:
+            render_onto(printer, doc, options, progress=lambda i: _show_page_number(box, i))
+        finally:
+            box.reset()  # or it appears a second later, with nothing left to do
+            box.deleteLater()
+
+
+def _progress_box(parent, pages: int) -> QProgressDialog:
+    """Says which page is being printed, once it has taken a second, with Cancel.
+    It also keeps Windows from calling the app Not Responding."""
+    box = QProgressDialog("", "Cancel", 0, pages, parent)
+    box.setWindowTitle("Printing")
+    box.setWindowModality(Qt.WindowModality.WindowModal)
+    box.setMinimumDuration(1000)
+    return box
+
+
+def _show_page_number(box: QProgressDialog, index: int) -> bool:
+    box.setLabelText(f"Printing page {index + 1} of {box.maximum()}...")
+    box.setValue(index)
+    return not box.wasCanceled()
 
 
 def _printer_name(printer: QPrinter) -> str:

@@ -696,6 +696,7 @@ class PageCanvas(QGraphicsView):
         self._position_chip()
         self._armed_chip.show()
         self._armed_chip.raise_()
+        self.setFocus()  # the hint promises Esc, which comes to the focused widget
 
     def _position_chip(self) -> None:
         width = self.viewport().width()
