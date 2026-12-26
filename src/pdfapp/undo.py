@@ -43,9 +43,10 @@ class SnapshotCommand(QUndoCommand):
     """Generic undoable mutation: run an engine op once, then restore bytes.
 
     ``scope`` tells the view how to refresh after the FIRST execution —
-    ``("page", n)`` for content-scoped ops, ``("all", -1)`` for structural
-    ones. Every restore refreshes as ``("all", -1)`` regardless: a snapshot
-    swap can change anything.
+    ``("page", n)`` for content-scoped ops, ``("pages", (n, ...))`` when one
+    change shows on several pages, ``("all", -1)`` for structural ones.
+    Every restore refreshes as ``("all", -1)`` regardless: a snapshot swap can
+    change anything.
     """
 
     def __init__(
@@ -64,9 +65,22 @@ class SnapshotCommand(QUndoCommand):
         self._after: bytes | None = None
         self.error: Exception | None = None
 
+    @classmethod
+    def finished(cls, text: str, view, before: bytes, scope: tuple) -> SnapshotCommand:
+        """A command for a change already made, with ``before`` taken ahead of
+        it. For a change that may turn out to be nothing (a refused form entry):
+        pushing first would throw away everything that could be redone."""
+        command = cls(text, view, lambda _doc: None, scope)
+        command._before = before
+        return command
+
     def redo(self) -> None:
         doc = self._view.document
-        if not self._executed:
+        if not self._executed and self._before is not None:
+            self._after = doc.snapshot()
+            self._executed = True
+            self._view.after_command(self._scope)
+        elif not self._executed:
             self._before = doc.snapshot()
             try:
                 self._op(doc)

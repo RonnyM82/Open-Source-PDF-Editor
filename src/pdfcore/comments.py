@@ -423,7 +423,7 @@ def _native_page(page: pymupdf.Page) -> mupdf.PdfPage:
 
 
 def rawdict_without_annotations(page: pymupdf.Page) -> dict:
-    """``page.get_text("rawdict")`` of the page's own text and form fields.
+    """``page.get_text("rawdict")`` of the page's own text.
 
     For everything that edits or re-draws page text. The plain extraction
     includes comment text, and a redaction that touches a text note deletes
@@ -435,8 +435,12 @@ def rawdict_without_annotations(page: pymupdf.Page) -> dict:
 
     Leaving the notes out loses nothing, because :func:`guard` puts every
     one the redaction deletes back, whichever program made it.
+
+    What is filled in on a FORM is left out too. It belongs to its field, and
+    editing it as text printed a second copy and left the field as it was. A
+    redaction leaves fields alone, so nothing needs putting back.
     """
-    if page.first_annot is None:
+    if page.first_annot is None and page.first_widget is None:
         return page.get_text("rawdict")
     rotation = page.rotation
     if rotation:  # as Page.get_textpage does: text is read unrotated
@@ -449,7 +453,6 @@ def rawdict_without_annotations(page: pymupdf.Page) -> dict:
         device = mupdf.fz_new_stext_device(text_page, options)
         matrix, cookie = mupdf.FzMatrix(), mupdf.FzCookie()
         mupdf.fz_run_page_contents(native, device, matrix, cookie)
-        mupdf.fz_run_page_widgets(native, device, matrix, cookie)
         mupdf.fz_close_device(device)
     finally:
         if rotation:

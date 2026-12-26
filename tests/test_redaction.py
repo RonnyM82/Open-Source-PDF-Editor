@@ -359,9 +359,10 @@ def test_a_leftover_pushed_off_the_page_is_still_found(tmp_path, monkeypatch):
         doc.replace_text(0, doc.text_spans(0)[0], "")
 
 
-def test_deleting_a_form_field_value_is_refused(tmp_path):
+def test_a_form_field_value_is_neither_offered_nor_reported_deleted(tmp_path):
     """A field's value is not page text, so deleting it here cannot work. It
-    used to be reported as deleted."""
+    used to be reported as deleted. The editor no longer offers it, and the check
+    behind every deletion still refuses it."""
     path = tmp_path / "field.pdf"
     doc = pymupdf.open()
     page = doc.new_page()
@@ -373,9 +374,15 @@ def test_deleting_a_form_field_value_is_refused(tmp_path):
     doc.save(str(path))
     doc.close()
     with PdfDocument.open(path) as pdoc:
-        span = next(s for s in pdoc.text_spans(0) if s.text == "secret")
+        assert pdoc.text_spans(0) == [] and pdoc.paragraphs(0) == []
+        page = pdoc._doc[0]
+        assert "secret" in page.get_text()
+        rect = page.search_for("secret")[0]
+        check = redaction.RemovalCheck(page, [("secret", tuple(rect))], [])
+        page.add_redact_annot(rect)
+        redaction.apply(page, images=0, graphics=0, text=0)
         with pytest.raises(redaction.TextNotRemoved):
-            pdoc.replace_text(0, span, "")
+            check.verify(page)
 
 
 def test_a_box_over_a_form_field_can_still_be_deleted(tmp_path):
@@ -395,4 +402,5 @@ def test_a_box_over_a_form_field_can_still_be_deleted(tmp_path):
         pdoc.insert_text(0, (76, 113), "set", style=TextStyle(code="helv", size=9))
         box = next(s for s in pdoc.text_spans(0) if s.text == "set")
         pdoc.replace_text(0, box, "")
-        assert sorted(s.text for s in pdoc.text_spans(0)) == ["secret", "secret"]
+        assert [s.text for s in pdoc.text_spans(0)] == ["secret"]
+        assert [f.value for f in pdoc.form_fields(0)] == ["secret"]

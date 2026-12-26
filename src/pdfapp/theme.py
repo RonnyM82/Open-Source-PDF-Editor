@@ -361,6 +361,38 @@ def signature_banner_qss(problem: bool) -> str:
     )
 
 
+def form_note_qss() -> str:
+    """The message beside a form box. It lies on the white page, so it looks
+    the same in both modes."""
+    return (
+        "QLabel { background-color: #fff4d6; color: #3d2f00; border: 1px solid #c99a1d;"
+        " border-radius: 4px; padding: 4px 8px; font-size: 12px; }"
+    )
+
+
+def form_editor_qss(font_px: int) -> str:
+    """The widget a form box is filled in with: light in both modes, like the
+    text editors, because it lies on the white page. Everything qt-material sets
+    for these widgets (heights, paddings, underlines) has to be said again."""
+    box = (
+        f"background-color: #ffffff; color: #000000; border: 2px solid {accent()};"
+        f" border-radius: 0px; padding: 0px 2px; margin: 0px; min-height: 0px; height: 0px;"
+        f' font-family: "Arial"; font-size: {font_px}px;'
+        f" selection-background-color: {accent()}; selection-color: #ffffff;"
+    )
+    rows = (
+        "QAbstractItemView { background-color: #ffffff; color: #000000; outline: 0;"
+        f" border: 1px solid {accent()}; font-size: {font_px}px; }}"
+        " QAbstractItemView::item { color: #000000; padding: 1px 4px; min-height: 0px; }"
+        f" QAbstractItemView::item:selected {{ background-color: {accent()}; color: #ffffff; }}"
+    )
+    return (
+        f"QLineEdit, QPlainTextEdit, QListWidget, QComboBox {{ {box} }}"
+        " QComboBox QLineEdit { border: none; padding: 0px; }"
+        f" {rows}"
+    )
+
+
 def update_banner_qss() -> str:
     """Widget-local style for the app-level "an update is available" banner.
 

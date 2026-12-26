@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 
 from pdfapp import icons, page_coords, theme
 from pdfapp.font_files import font_choice
+from pdfapp.form_filling import FormFiller
 from pdfapp.gestures import hover_hint
 from pdfapp.link_cache import LinkCache
 from pdfapp.link_dialog import LinkDialog
@@ -175,6 +176,8 @@ class DocumentView(QWidget):
     # the WINDOW runs the sign flow (it owns the signature store, settings,
     # password prompt and save-as dialog).
     signatureRectSelected = Signal(int, object)
+    # An empty signature box on a form was clicked (page_index, field name).
+    signatureBoxClicked = Signal(int, str)
     # The signature banner's Details… button — the window opens Signature
     # status… (it owns the dialog and the verification composer).
     signatureDetailsRequested = Signal()
@@ -267,6 +270,9 @@ class DocumentView(QWidget):
         self._editor.cancelled.connect(self._on_edit_cancelled)
         self._editor.selectionChanged.connect(self._on_editor_selection_changed)
         self._editor.cursorPositionChanged.connect(self._on_editor_selection_changed)
+        # Filling in form fields, in either mode. Owns its own cache and boxes.
+        self.forms = FormFiller(self, self._canvas)
+        self._canvas.tab_handler = self.forms.step
         self._pending_edit: tuple[int, TextSpan] | None = None
         self._para_editor = ParagraphEditorOverlay(self._canvas.viewport())
         self._para_editor.committed.connect(self._on_paragraph_committed)
@@ -504,7 +510,9 @@ class DocumentView(QWidget):
         # A pending protection change is unsaved work too — it rides the
         # normal close-prompt/save flows via this flag (it is NOT on the undo
         # stack: protection is deliberately not undoable, like Acrobat).
-        return not self._undo_stack.isClean() or self._protection_dirty
+        return (
+            not self._undo_stack.isClean() or self._protection_dirty or self.forms.has_unsaved_entry
+        )
 
     @property
     def undo_stack(self) -> QUndoStack:
@@ -732,6 +740,7 @@ class DocumentView(QWidget):
     def go_to_page(self, index: int) -> None:
         index = max(0, min(index, self._doc.page_count - 1))
         if index != self._current_page:
+            self.forms.leave()  # an entry being typed is kept
             self._clear_selection()  # a selection never outlives its page view
             self._clear_text_selection()  # nor does the read-only text selection
         self._current_page = index
@@ -1078,6 +1087,12 @@ class DocumentView(QWidget):
             self._editor.commit()
         elif self._para_editor.is_editing:
             self._para_editor.commit()
+        self.forms.leave()
+
+    def commit_open_editor(self) -> None:
+        """Take in whatever is still being typed, before printing, signing or
+        closing the document."""
+        self._commit_open_editor()
 
     def _on_point_activated(self, sx: float, sy: float, block: bool = False) -> None:
         """Double-click on the canvas: hit-test, open the matching editor.
@@ -1108,6 +1123,8 @@ class DocumentView(QWidget):
             if self.can_annotate:
                 self._begin_comment_edit(n, target.payload)
             return
+        if self.forms.field_at(n, px, py) is not None:
+            return  # the first click of the two already did what it does
         if not self._edit_mode:
             self._select_word_at(sx, sy)  # Markup mode: word selection (X4)
             return
@@ -2665,6 +2682,9 @@ class DocumentView(QWidget):
         if target is not None and target.kind == "comment":
             self._select_and_drag_comment(n, px, py, target)
             return
+        if self.forms.press(n, px, py):  # a form is filled in in EITHER mode
+            self._clear_selection()
+            return
         if not self._edit_mode:
             # A press off any selected comment deselects it (parity with the
             # edit-mode click-away below) before starting a marquee — otherwise
@@ -3303,6 +3323,8 @@ class DocumentView(QWidget):
             return
         target = hover_target(self.page_geometry(n), px, py)
         over_comment = target is not None and target.kind == "comment"
+        if not over_comment and self.forms.hover(n, px, py):
+            return
         # Element hover outline: comments in EITHER mode (markup floats on top),
         # every element in edit mode.
         if self._edit_mode or over_comment:
@@ -4067,6 +4089,7 @@ class DocumentView(QWidget):
         # would place that one (2026-12-26).
         self._geometry.clear()
         self._links.clear()
+        self.forms.changed()
         if self._selection is not None and self._selection[0] != "text":
             self._clear_selection()
         self._undo_stack.setClean()
@@ -4129,12 +4152,16 @@ class DocumentView(QWidget):
             return False
         return True
 
-    def after_command(self, scope: tuple[str, int]) -> None:
+    def push_finished(self, text: str, before: bytes, scope: tuple) -> None:
+        """Put a change that was already made on the undo stack."""
+        self._undo_stack.push(SnapshotCommand.finished(text, self, before, scope))
+
+    def after_command(self, scope: tuple) -> None:
         """Single refresh funnel after a command executes or restores.
 
         ``("page", n)``: page-scoped mutation (rotate, text edit) — page
         count/order unchanged, so only that page's cache entries and thumbnail
-        are stale.
+        are stale. ``("pages", (n, ...))``: the same for several pages.
         ``("all", -1)``: structural ops and EVERY undo/redo restore — a
         snapshot swap can change anything, so clear everything and rebuild
         rather than hand-tracking what changed.
@@ -4145,14 +4172,16 @@ class DocumentView(QWidget):
         self._text_lines = None  # content changed — rebuild the line cache
         self.clear_search_results()  # hit rects describe pre-mutation content
         self._current_page = min(self._current_page, self._doc.page_count - 1)
-        if kind == "page":
-            self._cache.evict_page(page)
-            self._geometry.evict_page(page)
-            self._ocr_words.evict_page(page)
-            self._links.evict_page(page)
-            self._thumbnails.update_thumbnail(page, self._thumb_pixmap(page))
-            if page == self._current_page:
-                self._show_page(page)
+        self.forms.changed()
+        if kind in ("page", "pages"):
+            for n in (page,) if kind == "page" else page:
+                self._cache.evict_page(n)
+                self._geometry.evict_page(n)
+                self._ocr_words.evict_page(n)
+                self._links.evict_page(n)
+                self._thumbnails.update_thumbnail(n, self._thumb_pixmap(n))
+                if n == self._current_page:
+                    self._show_page(n)
         else:
             self._invalidate_render_cache()
             self._populate_thumbnails()
@@ -4169,6 +4198,7 @@ class DocumentView(QWidget):
         self._geometry.clear()
         self._ocr_words.clear()
         self._links.clear()
+        self.forms.changed()
         self._text_lines = None  # content may have changed — rebuild on next use (X4)
 
     def _page_pixmap(self, index: int, render_zoom: float):
@@ -4203,6 +4233,7 @@ class DocumentView(QWidget):
             self._push_reveal_chrome()
             self._push_search_chrome()
             self._push_text_selection_chrome()
+        self.forms.refresh()
 
     def _populate_thumbnails(self) -> None:
         pixmaps = [self._thumb_pixmap(i) for i in range(self._doc.page_count)]
@@ -4220,4 +4251,5 @@ class DocumentView(QWidget):
         self._push_link_chrome()
         self._push_search_chrome()
         self._push_text_selection_chrome()
+        self.forms.refresh()
         self._thumbnails.set_current(self._current_page)

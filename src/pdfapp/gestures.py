@@ -26,6 +26,11 @@ _HINTS = {
         "Comment (doesn't print) · double-click edits · Ctrl+drag moves"
         " · Delete removes · right-click for more"
     ),
+    "field_text": "Click to fill this in · Tab goes to the next box · Esc leaves it as it was",
+    "field_choice": "Click to choose · Tab goes to the next box",
+    "field_sign": "Click to sign here",
+    "field_button": "A button on this form",
+    "field_locked": "This box can't be changed",
 }
 
 

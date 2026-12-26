@@ -62,6 +62,8 @@ _EDGE_THRESHOLD_ANGLE = 120.0  # same for sub-notch angle streams (one notch)
 _EDGE_FIT_SLACK_PX = 8
 # Hyperlink hotspot chrome — a teal distinct from the accent-blue reveal/hover
 # so link zones read as their own thing in both themes over the white page.
+# Light enough that the page's own print stays readable through it.
+_FIELD_SHADE = QColor(60, 130, 255, 38)
 _LINK_COLOR = QColor(0, 150, 136)
 
 
@@ -225,6 +227,10 @@ class PageCanvas(QGraphicsView):
         # Hyperlink hotspots: every link on the page, in a DISTINCT colour so
         # they read differently from the editable-area reveal (scene px).
         self._link_rects: list[QRectF] = []
+        # Form boxes that can be filled in: a light shade in either mode.
+        self._field_rects: list[QRectF] = []
+        # Set by the view: (+1 | -1) -> bool, for Tab pressed on the page.
+        self.tab_handler = None
         # Search highlights (SR2): all hits + the current hit, scene px.
         # Display only — the view owns the hit list and the current index.
         self._search_rects: list[QRectF] = []
@@ -406,6 +412,16 @@ class PageCanvas(QGraphicsView):
         # — without this, a free-zoom page would sit resampled/blurry at rest.
         if e.type() == QEvent.Type.DevicePixelRatioChange and self._item is not None:
             self._rezoom_timer.start(_REZOOM_DELAY_MS)
+        # Tab goes to the next form box. Qt uses Tab up before keyPressEvent.
+        if (
+            e.type() == QEvent.Type.KeyPress
+            and e.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab)
+            and not e.modifiers() & Qt.KeyboardModifier.ControlModifier
+            and self.tab_handler is not None
+            and self.tab_handler(-1 if e.key() == Qt.Key.Key_Backtab else 1)
+        ):
+            e.accept()
+            return True
         return super().event(e)
 
     def resizeEvent(self, event) -> None:
@@ -908,6 +924,22 @@ class PageCanvas(QGraphicsView):
         self._link_rects = rects
         self.viewport().update()
 
+    def set_field_rects(self, scene_rects: list[tuple[float, float, float, float]]) -> None:
+        """The form boxes to shade, in scene pixels (empty = none)."""
+        rects = [QRectF(x0, y0, x1 - x0, y1 - y0) for (x0, y0, x1, y1) in scene_rects]
+        if rects != self._field_rects:
+            self._field_rects = rects
+            self.viewport().update()
+
+    def set_field_hover(self, kind: str, cursor: Qt.CursorShape) -> None:
+        """The pointer over a form box: a cursor and a hint, no outline."""
+        if kind == self._hover_kind:
+            return
+        self.clear_hover()
+        self._hover_kind = kind
+        self.viewport().setCursor(cursor)
+        self.hoverKindChanged.emit(kind)
+
     def set_link_tool_cursor(self, over_text: bool) -> None:
         """While the Hyperlink tool is armed: I-beam over text (a drag selects a
         run), crosshair elsewhere (a drag draws a rectangle) — so the gesture
@@ -1343,6 +1375,9 @@ class PageCanvas(QGraphicsView):
 
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
         super().drawForeground(painter, rect)
+        if self._field_rects:  # beneath everything else: it is part of the page
+            for box in self._field_rects:
+                painter.fillRect(box, _FIELD_SHADE)
         if self._search_rects or self._search_current:
             # Search highlights paint FIRST — content-like fill sits beneath
             # the interaction chrome (hover/selection outlines stay readable).

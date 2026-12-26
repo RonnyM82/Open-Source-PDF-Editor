@@ -391,6 +391,17 @@ def next_field_name(existing: Iterable[str]) -> str:
     return f"Signature{n}"
 
 
+def _has_empty_box(doc: pymupdf.Document, field_name: str) -> bool:
+    """True when ``field_name`` is a signature box waiting to be signed."""
+    from pdfcore import forms
+
+    return any(
+        f.kind == forms.SIGNATURE and f.name == field_name and not f.signed
+        for n in range(doc.page_count)
+        for f in forms.fields_on_page(doc, n)
+    )
+
+
 def sign_pdf_bytes(
     pdf_bytes: bytes,
     signer: Signer,
@@ -405,8 +416,10 @@ def sign_pdf_bytes(
     """Sign finalised PDF bytes; returns the signed bytes (input untouched).
 
     ``rect`` (unrotated page points, top-left origin) places a VISIBLE
-    signature widget on ``page_index``; None signs invisibly. ``image_path``
-    (requires ``rect``) renders the image as the widget's whole appearance —
+    signature widget on ``page_index``; None signs invisibly, unless
+    ``field_name`` is an EMPTY signature box the document already has: then that
+    box is signed and shows the signature. ``image_path`` (requires ``rect`` or
+    such a box) renders the image as the widget's whole appearance —
     the visual skin over the real cryptographic signature; without it a
     visible signature gets pyHanko's default text stamp. ``signer`` is any
     pyHanko ``Signer`` (PKCS#11 slots in here later).
@@ -418,8 +431,6 @@ def sign_pdf_bytes(
     """
     if not field_name.strip():
         raise ValueError("signature field name must not be empty")
-    if image_path is not None and rect is None:
-        raise ValueError("a signature image needs a placement rectangle")
     if image_path is not None and not Path(image_path).is_file():
         raise ValueError(f"image file not found: {Path(image_path)}")
 
@@ -438,6 +449,8 @@ def sign_pdf_bytes(
             raise ValueError("cannot sign an encrypted PDF; supply decrypted bytes")
         if not 0 <= page_index < probe.page_count:
             raise ValueError(f"page index {page_index} out of range")
+        if image_path is not None and rect is None and not _has_empty_box(probe, field_name):
+            raise ValueError("a signature image needs a placement rectangle")
         if rect is not None:
             page = probe[page_index]
             cb = page.cropbox
@@ -467,8 +480,8 @@ def sign_pdf_bytes(
         # PdfSigner refuses a new_field_spec whose name differs from the
         # metadata field_name — both derive from the one argument here.
         spec = SigFieldSpec(sig_field_name=field_name, on_page=page_index, box=box)
-        if image_path is not None:
-            style = StaticStampStyle(background=PdfImage(str(image_path)), border_width=0)
+    if image_path is not None:
+        style = StaticStampStyle(background=PdfImage(str(image_path)), border_width=0)
 
     try:
         writer = IncrementalPdfFileWriter(io.BytesIO(pdf_bytes))

@@ -700,26 +700,29 @@ def test_another_programs_note_is_not_editable_page_text(tmp_path):
 @pytest.mark.parametrize("crop", [False, True])
 @pytest.mark.parametrize("rotation", [0, 90, 180, 270])
 def test_reading_without_annotations_changes_nothing_else(tmp_path, rotation, crop):
-    """Same text, places and order as the plain read of the unannotated page,
-    form fields included."""
+    """Same text, places and order as the plain read of the page with nothing
+    on it. What is filled in on a form is left out too: it belongs to its field."""
     src = tmp_path / "mixed.pdf"
     with pymupdf.open() as raw:
         page = raw.new_page()
         page.insert_text((100, 300), VICTIM, fontsize=12)
         page.insert_text((400, 300), "upright", fontsize=9, rotate=90)
+        if crop:
+            page.set_cropbox(pymupdf.Rect(50, 60, 500, 700))
+        page.set_rotation(rotation)
+        plain = page.get_text("rawdict")["blocks"]
+        page.set_rotation(0)
         widget = pymupdf.Widget()
         widget.rect = pymupdf.Rect(100, 450, 200, 470)
         widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
         widget.field_name, widget.field_value = "field", "typed"
         page.add_widget(widget)
-        if crop:
-            page.set_cropbox(pymupdf.Rect(50, 60, 500, 700))
         page.set_rotation(rotation)
         raw.save(str(src))
     with PdfDocument.open(src) as doc:
         page = doc._doc[0]
-        plain = page.get_text("rawdict")["blocks"]
         assert "typed" in page.get_text()
+        assert rawdict_without_annotations(page)["blocks"] == plain
         doc.add_comment(0, (150.0, 290.0, 0.0, 0.0), "note", author="A")
         page = doc._doc[0]
         page.add_freetext_annot((180, 400, 260, 420), "theirs", fontsize=9)

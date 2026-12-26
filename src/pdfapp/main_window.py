@@ -1541,6 +1541,9 @@ class MainWindow(QMainWindow):
         # Signed documents get Acrobat-style status on arrival — a TAMPERED
         # file must be flagged, not silently rendered.
         self._announce_signatures(view)
+        notice = view.forms.notice()
+        if notice and not view.document.has_signatures():  # its status comes first
+            self.statusBar().showMessage(notice, 12000)
 
     # --- single-instance external open ----------------------------------
     def handle_external_open(self, paths: list[str]) -> None:
@@ -1611,6 +1614,9 @@ class MainWindow(QMainWindow):
         view.signatureRectSelected.connect(
             lambda n, rect, v=view: self._run_sign_flow(v, page_index=n, rect=rect)
         )
+        view.signatureBoxClicked.connect(
+            lambda n, name, v=view: self._run_sign_flow(v, page_index=n, rect=None, field_name=name)
+        )
         view.signatureDetailsRequested.connect(self.show_signature_status)
         view.hoverHintChanged.connect(self._show_hover_hint)
         view.styleContextChanged.connect(self._populate_style_from)
@@ -1664,6 +1670,7 @@ class MainWindow(QMainWindow):
 
     def _confirm_close(self, view: DocumentView) -> bool:
         """Ask about unsaved changes. Returns False only if the user cancels."""
+        view.commit_open_editor()  # or what is being typed would go unasked
         if not view.dirty:
             return True
         answer = QMessageBox.question(
@@ -1958,12 +1965,16 @@ class MainWindow(QMainWindow):
         else:
             self.statusBar().showMessage(text.splitlines()[0], 8000)
 
-    def _run_sign_flow(self, view: DocumentView, *, page_index: int | None, rect) -> None:
+    def _run_sign_flow(
+        self, view: DocumentView, *, page_index: int | None, rect, field_name: str | None = None
+    ) -> None:
         """Interactive signing: sign dialog → save-as picker → _execute_signing.
 
-        ``rect`` None = invisible signature. Offscreen tests drive
+        ``rect`` None = invisible signature, unless ``field_name`` names the
+        form's own box to sign in. Offscreen tests drive
         ``_execute_signing`` directly — the modal dialogs would block them.
         """
+        view.commit_open_editor()
         if not self.isVisible():
             return
         if view.document.is_protected:
@@ -1989,7 +2000,7 @@ class MainWindow(QMainWindow):
             self,
             self._signatures.profiles(),
             default_p12=default_p12,
-            visible_signature=rect is not None,
+            visible_signature=rect is not None or field_name is not None,
             last_profile=self._settings.get("last_sign_profile"),
         )
         if dlg.exec() != QDialog.DialogCode.Accepted or dlg.signer is None:
@@ -2016,6 +2027,7 @@ class MainWindow(QMainWindow):
             dlg.signer,
             page_index=page_index if page_index is not None else 0,
             rect=rect,
+            field_name=field_name,
             image_path=spec["image_path"],
             reason=spec["reason"],
             location=spec["location"],
@@ -2029,6 +2041,7 @@ class MainWindow(QMainWindow):
         *,
         page_index: int = 0,
         rect: tuple[float, float, float, float] | None = None,
+        field_name: str | None = None,
         image_path: Path | None = None,
         reason: str | None = None,
         location: str | None = None,
@@ -2048,7 +2061,8 @@ class MainWindow(QMainWindow):
         # and signs via the normal flatten path (adversarial-review finding);
         # field NAMES (empty ones included) only feed the auto-naming.
         already_signed = view.document.has_signatures()
-        field_name = signing.next_field_name(view.document.signature_field_names())
+        if field_name is None:  # otherwise the form's own box is being signed
+            field_name = signing.next_field_name(view.document.signature_field_names())
         try:
             target_tab = self._find_tab(out_path)
             if target_tab is view:
@@ -2622,6 +2636,7 @@ class MainWindow(QMainWindow):
         view = self.active_view
         if view is None:
             return
+        view.commit_open_editor()
         dialog = PrintDialog(self._print_options, self)
         dialog.previewRequested.connect(lambda: show_preview(self, view.document, dialog.options()))
         if dialog.exec() == QDialog.DialogCode.Accepted:
