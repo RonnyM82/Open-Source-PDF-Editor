@@ -32,6 +32,7 @@ from checks import (
     content_text,
     grow,
     images,
+    ink_box,
     likeness,
     load,
     render,
@@ -321,6 +322,193 @@ def edit_punctuation(run: Run) -> None:
     report.check("the cell's own dashes and quotes are unchanged", old in text, text[-1100:][:330])
     report.check("typed macrons, euro, quotes and dash were saved", added in text)
     run.close(app)
+
+
+# --- Word's square bullets --------------------------------------------------------
+def word_bullets(path: Path, items: tuple[str, ...], mapped: bool) -> None:
+    """A list with Wingdings squares, written into the file the way Word does.
+
+    ``mapped`` says what the symbol means (U+F0A7), as newer files do. Without
+    that a reader sees the code itself, which is a section sign in other fonts.
+    """
+    fonts = Path(r"C:\Windows\Fonts")
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=595, height=842)
+        page.insert_font("Body", fontfile=str(fonts / "calibri.ttf"))
+        page.insert_text((72, 80), "Zebra heading", fontname="Body", fontsize=14)
+        page.clean_contents()
+
+        def new(body: str, data: bytes | None = None) -> int:
+            xref = doc.get_new_xref()
+            doc.update_object(xref, body)
+            if data is not None:
+                doc.update_stream(xref, data)
+            return xref
+
+        file = new("<<>>", (fonts / "wingding.ttf").read_bytes())
+        about = new(
+            "<</Type/FontDescriptor/FontName/ABCDEE+Wingdings/Flags 4"
+            "/FontBBox[0 -211 1359 899]/ItalicAngle 0/Ascent 898/Descent -210"
+            f"/CapHeight 898/StemV 80/FontFile2 {file} 0 R>>"
+        )
+        meaning = ""
+        if mapped:
+            cmap = (
+                b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+                b"/CMapName /X def /CMapType 2 def\n"
+                b"1 begincodespacerange <00> <FF> endcodespacerange\n"
+                b"1 beginbfchar <A7> <F0A7> endbfchar\nendcmap end end"
+            )
+            meaning = f"/ToUnicode {new('<<>>', cmap)} 0 R"
+        font = new(
+            "<</Type/Font/Subtype/TrueType/BaseFont/ABCDEE+Wingdings/FirstChar 167"
+            f"/LastChar 167/Widths[458]/FontDescriptor {about} 0 R{meaning}>>"
+        )
+        doc.xref_set_key(page.xref, "Resources/Font/Sym", f"{font} 0 R")
+        for i, item in enumerate(items):
+            y = 200 + i * 15
+            last = page.get_contents()[-1]
+            square = f"\nq BT /Sym 11 Tf 1 0 0 1 90 {842 - y} Tm <A7> Tj ET Q\n"
+            doc.update_stream(last, doc.xref_stream(last) + square.encode())
+            page.insert_text((108, y), item, fontname="Body", fontsize=11)
+        doc.save(path, garbage=4, deflate=True)
+
+
+BULLET_DPI = 720  # a bullet is only 3 points across
+
+
+def bullet_at(path: Path, y: float, x: float = 90.0) -> np.ndarray:
+    """The picture of whatever is drawn where a bullet on baseline ``y`` goes."""
+    page = render(path, dpi=BULLET_DPI)
+    box = (x - 3, y - 11, x + 14, y + 4)
+    left, top, right, bottom = (round(v * BULLET_DPI / 72) for v in box)
+    return page[top:bottom, left:right]
+
+
+def is_square(picture: np.ndarray, like: np.ndarray) -> bool:
+    """One solid square and nothing else, about the size and place of ``like``.
+
+    The app may write the symbol in another font, so its size may differ by a
+    third and its middle by 2.5 points. A round bullet has no corners; a section
+    sign, or text printed over the square, is not solid.
+    """
+    dark = picture.min(axis=2) < 128
+    if dark.sum() < 100:
+        return False
+    x0, y0, x1, y1 = ink_box(picture)
+    a0, b0, a1, b1 = ink_box(like)
+    wide, high, usual = x1 - x0, y1 - y0, (a1 - a0 + b1 - b0) / 2
+    even = 0.75 < wide / high < 1.33 and 0.67 < (wide + high) / 2 / usual < 1.5
+    slack = 2.5 * BULLET_DPI / 72
+    placed = abs(x0 + x1 - a0 - a1) / 2 < slack and abs(y0 + y1 - b0 - b1) / 2 < slack
+    ink, w, h = dark[y0:y1, x0:x1], max(2, wide // 8), max(2, high // 8)
+    corners = min(c.mean() for c in (ink[:h, :w], ink[:h, -w:], ink[-h:, :w], ink[-h:, -w:]))
+    return bool(even and placed and ink.mean() > 0.85 and corners > 0.4)
+
+
+def left_of(path: Path, starts: str) -> tuple[float, float]:
+    """Where the line of text beginning with ``starts`` begins (x, baseline)."""
+    with PdfDocument.open(path) as doc:
+        for span in doc.text_spans(0):
+            if span.text.replace("\xa0", " ").startswith(starts):
+                return span.origin
+    raise NotFound(f"no line {starts!r} in {path.name}")
+
+
+def box_of(path: Path, words: str) -> tuple[tuple[float, float], list[str]]:
+    """A point where the app picks the text box holding ``words``, and that
+    box's lines. Boxes of tightly set lines overlap; the app takes the smaller."""
+    with PdfDocument.open(path) as doc:
+        boxes = doc.paragraphs(0)
+    lines = {id(b): b.text.replace("\xa0", " ").split("\n") for b in boxes}
+    box = next(b for b in boxes if any(words in t for t in lines[id(b)]))
+    x = box.bbox[2] - 20
+
+    def area(b: Paragraph) -> float:
+        return (b.bbox[2] - b.bbox[0]) * (b.bbox[3] - b.bbox[1])
+
+    others = [
+        b.bbox
+        for b in boxes
+        if b is not box and b.bbox[0] <= x <= b.bbox[2] and area(b) <= area(box) + 200
+    ]
+    heights = np.arange(box.bbox[1] + 1, box.bbox[3] - 1, 0.5)
+    free = [y for y in heights if not any(o[1] - 1 <= y <= o[3] + 1 for o in others)]
+    if not free:
+        raise NotFound(f"a point only in the box of {words!r}")
+    return (x, float(free[len(free) // 2])), lines[id(box)]
+
+
+@scenario
+def edit_word_bullet(run: Run) -> None:
+    """A line with a Wingdings bullet can be edited and moved, and stays square."""
+    report = run.report
+    items = tuple(f"Zebra {n} item on the list" for n in ("first", "second", "third"))
+    baselines = (200.0, 215.0, 230.0)
+    for name, mapped in (("mapped", True), ("unmapped", False)):
+        path = run.work / f"word bullets {name}.pdf"
+        word_bullets(path, items, mapped)
+        square = bullet_at(path, baselines[1])
+        blank = bullet_at(path, 500.0)
+        knows = is_square(square, square) and not is_square(blank, square)
+        report.check(f"{name}: this check knows a square", knows)
+        app = run.open(path)
+        app.edit_mode()
+        page = app.page(path)
+
+        spot, lines = box_of(path, "Zebra second")
+        open_editor(app, page.to_screen(*spot))
+        app.screen.press("ctrl+home")
+        app.screen.press("down", times=next(i for i, t in enumerate(lines) if "second" in t))
+        app.screen.press("end")
+        app.screen.press("backspace", times=len(" the list"))
+        report.shot(app.shot(), f"{name}-editor")
+        app.screen.press("ctrl+enter")
+        time.sleep(0.8)
+        refusal = app.message()
+        report.check(f"{name}: the edit is accepted", not refusal, refusal)
+        if refusal:
+            app.click("OK", type="Button")
+            app.screen.press("esc")
+        else:
+            app.save()
+        report.shot(app.shot(), f"{name}-edited")
+        text = content_text(path)
+        shorter = "Zebra second item on"
+        report.check(f"{name}: the shorter text was saved", f"{shorter} the" not in text, text)
+        report.near(f"{name}: it starts where it did", left_of(path, shorter), (108, 215), 0.6)
+        kept = [is_square(bullet_at(path, y), square) for y in baselines]
+        report.equal(f"{name}: after the edit all three bullets are squares", kept, [True] * 3)
+
+        # A list may be one box, and then it moves as one.
+        spot, lines = box_of(path, "Zebra third")
+        names = [f"Zebra {n}" for n in ("first", "second", "third")]
+        before = [left_of(path, n) for n in names]
+        goes = [any(n in t for t in lines) for n in names]
+        click_then_drag(
+            app,
+            page.to_screen(*spot),
+            page.to_screen(*spot),
+            page.to_screen(spot[0] + 60, spot[1] + 200),
+        )
+        refusal = app.message()
+        report.check(f"{name}: the move is accepted", not refusal, refusal)
+        if refusal:
+            app.click("OK", type="Button")
+        else:
+            app.save()
+        report.shot(app.shot(), f"{name}-moved")
+        for item, (x, y), moves in zip(names, before, goes, strict=True):
+            now_x, now_y = left_of(path, item)
+            went = (now_x - x, now_y - y)
+            want = (60, 200) if moves else (0, 0)
+            report.near(f"{name}: {item} is where it should be", went, want, _DRAG_TOLERANCE)
+            own = is_square(bullet_at(path, now_y, 90 + went[0]), square)
+            report.check(f"{name}: {item} has its square beside it", own)
+            if moves:
+                left_behind = is_square(bullet_at(path, y), square)
+                report.check(f"{name}: and left none behind", not left_behind)
+        run.close(app, discard=app.dirty)
 
 
 # --- 2. text under a comment ---------------------------------------------------
@@ -983,6 +1171,43 @@ def page_number(run: Run) -> None:
 
 
 # --- 8. signing -------------------------------------------------------------------------
+@scenario
+def ctrl_delete(run: Run) -> None:
+    """Ctrl+Delete takes a word while text is being edited, and a page otherwise."""
+    report = run.report
+    path = run.work / "three pages.pdf"
+    mixed_pages(path)
+    app = run.open(path)
+    app.edit_mode()
+    page = app.page(path)
+    open_editor(app, page.to_screen(*middle(paragraph(path, "Zebra page 1").bbox)))
+    app.screen.press("ctrl+home")
+    app.screen.press("ctrl+delete")
+    time.sleep(0.5)
+    still = uia.find(app.hwnd, cls="ParagraphEditorOverlay", timeout=0) is not None
+    report.check("the editor is still open", still)
+    report.shot(app.shot(), "in-the-editor")
+    commit(app)
+    app.save()
+    first = content_text(path)
+    report.check("the first word is gone from the page", first == "page 1", first)
+    with load(path) as doc:
+        report.equal("and all three pages are still there", doc.page_count, 3)
+    # The same keys with no editor open must still delete the page, or the
+    # check above would pass on an app that ignores them.
+    app.park()
+    app.screen.press("ctrl+delete")
+    time.sleep(1.0)
+    if app.message():
+        app.click("Yes", type="Button")
+        time.sleep(0.6)
+    app.save()
+    with load(path) as doc:
+        report.equal("with no editor open they delete the page", doc.page_count, 2)
+    report.shot(app.shot(), "page-deleted")
+    run.close(app)
+
+
 def fill(app: PdfEditor, dialog: int, label: str, text: str) -> None:
     """Click a labelled box in one of the app's own dialogs and type in it."""
     caption = uia.find(dialog, label, type="Text", exact=True, timeout=5)
@@ -1009,6 +1234,28 @@ def answer(app: PdfEditor, dialog: int, button: str) -> None:
     time.sleep(0.6)
 
 
+def make_certificate(
+    run: Run, app: PdfEditor, signer: str, password: str, certificate: Path
+) -> int:
+    """Make a certificate in the signature manager and leave the manager open."""
+    app.menu("Sign", "Manage signatures")
+    manager = app.wait_window("Manage signatures")
+    app.screen.click(*uia.find(manager, "Generate self-signed certificate", type="Button").centre)
+    form = app.wait_window("Generate self-signed certificate")
+    time.sleep(0.4)
+    fill(app, form, "Name:", signer)
+    fill(app, form, "Password:", password)
+    fill(app, form, "Confirm password:", password)
+    fill(app, form, "Save to:", str(certificate))
+    run.report.shot(app.shot(), "certificate-form")
+    answer(app, form, "OK")
+    said = app.wait_window("Certificate created")
+    answer(app, said, "OK")
+    run.report.check("the certificate file was made", certificate.exists())
+    run.report.check("and the password opens it", load_pkcs12_signer(certificate, password))
+    return manager
+
+
 @scenario
 def signing(run: Run) -> None:
     """Make a certificate in the app, sign a copy with it, and verify the file."""
@@ -1019,21 +1266,7 @@ def signing(run: Run) -> None:
     certificate, signed = run.work / "made-up.p12", run.work / "quote-signed.pdf"
     app = run.open(path)
 
-    app.menu("Sign", "Manage signatures")
-    manager = app.wait_window("Manage signatures")
-    app.screen.click(*uia.find(manager, "Generate self-signed certificate", type="Button").centre)
-    form = app.wait_window("Generate self-signed certificate")
-    time.sleep(0.4)
-    fill(app, form, "Name:", signer)
-    fill(app, form, "Password:", password)
-    fill(app, form, "Confirm password:", password)
-    fill(app, form, "Save to:", str(certificate))
-    report.shot(app.shot(), "certificate-form")
-    answer(app, form, "OK")
-    said = app.wait_window("Certificate created")
-    answer(app, said, "OK")
-    report.check("the certificate file was made", certificate.exists())
-    report.check("and the password opens it", load_pkcs12_signer(certificate, password))
+    manager = make_certificate(run, app, signer, password, certificate)
     answer(app, manager, "Close")
 
     page = app.page(path)
