@@ -4056,11 +4056,19 @@ class DocumentView(QWidget):
     # --- save -----------------------------------------------------------
     def save(self) -> bool:
         """Save changes back to the open file (atomic in-place). True on success."""
+        self._commit_open_editor()  # what is being typed is part of the save
         try:
             self._doc.save_in_place()
         except Exception as exc:  # noqa: BLE001 - surface any save error
             QMessageBox.critical(self, "Save failed", _save_failure_text(self._doc.source, exc))
             return False
+        # The save reopened the file and renumbered its objects. A number kept
+        # from before can belong to a DIFFERENT picture now, and the next move
+        # would place that one (2026-12-26).
+        self._geometry.clear()
+        self._links.clear()
+        if self._selection is not None and self._selection[0] != "text":
+            self._clear_selection()
         self._undo_stack.setClean()
         self._protection_dirty = False  # the pending protection just landed
         # Signature checks read the on-disk file with this password.
@@ -4072,6 +4080,7 @@ class DocumentView(QWidget):
         source = self._doc.source
         if source is not None and out.resolve() == source.resolve():
             return self.save()  # same file -> atomic in-place
+        self._commit_open_editor()
         # Captured BEFORE the doc closes: the reopen below must authenticate
         # the NEW file (which may carry newly applied or kept protection),
         # and the protection CHOICE continues into the new session — undo
