@@ -9,7 +9,7 @@ That printer-DPI render is what makes output crisp.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from PySide6.QtCore import QRectF, QSize, Signal
 from PySide6.QtGui import QAction, QActionGroup, QIntValidator, QPageLayout, QPageSize, QPainter
@@ -210,9 +210,21 @@ def print_document(parent, doc: PdfDocument, options: PrintOptions) -> None:
     """Apply page setup, show the native print dialog, then print the document."""
     printer = QPrinter(QPrinter.PrinterMode.HighResolution)
     apply_page_setup(printer, options, doc.page_size(0))
+    offered = _printer_name(printer)
     dialog = QPrintDialog(printer, parent)
     if dialog.exec() == QPrintDialog.DialogCode.Accepted:
+        # Picking another printer in that window resets the paper and direction
+        # to the printer's own. Later pages set their direction as they come,
+        # so only the first would be wrong: a landscape quote on upright paper.
+        # Paper changed for the SAME printer is the user's choice, and stays.
+        same = _printer_name(printer) == offered
+        first = replace(options, page_size_id=None) if same else options
+        apply_page_setup(printer, first, doc.page_size(0))
         render_onto(printer, doc, options)
+
+
+def _printer_name(printer: QPrinter) -> str:
+    return printer.printerName()
 
 
 def _build_preview_dialog(parent, doc: PdfDocument, options: PrintOptions) -> PrintPreviewDialog:
