@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import time
 
 import pymupdf
@@ -553,7 +554,35 @@ def test_the_job_is_closed_with_other_python_code_free_to_run(qapp):
     assert not painter.isActive()
 
 
-def test_the_window_answers_all_through_a_real_print_to_pdf(qapp, tmp_path, monkeypatch):
+@pytest.fixture
+def usual_printer():
+    """Windows can make the last printer used the default. Put the person's back."""
+    import ctypes
+    from ctypes import wintypes
+
+    if sys.platform != "win32":
+        pytest.skip("Windows printing")
+    spool = ctypes.WinDLL("winspool.drv")
+
+    def default() -> str:
+        size = wintypes.DWORD(512)
+        name = ctypes.create_unicode_buffer(size.value)
+        spool.GetDefaultPrinterW(name, ctypes.byref(size))
+        return name.value
+
+    usual = default()
+    yield usual
+    until = time.monotonic() + 2  # Windows can take a moment to change it
+    while usual and default() == usual and time.monotonic() < until:
+        time.sleep(0.05)
+    if usual and default() != usual:
+        spool.SetDefaultPrinterW(usual)
+        assert default() == usual
+
+
+def test_the_window_answers_all_through_a_real_print_to_pdf(
+    qapp, tmp_path, monkeypatch, usual_printer
+):
     from PySide6.QtCore import QTimer
     from PySide6.QtPrintSupport import QPrinterInfo
 
@@ -579,13 +608,30 @@ def test_the_window_answers_all_through_a_real_print_to_pdf(qapp, tmp_path, monk
     raw = pymupdf.open()
     raw.new_page().insert_text((72, 72), "Zebra")
     raw.save(tmp_path / "in.pdf")
-    beats, timer = [time.perf_counter()], QTimer()
+    beats, closing, timer = [time.perf_counter()], [], QTimer()
     timer.timeout.connect(lambda: beats.append(time.perf_counter()))
     timer.start(20)
+    close = print_support._close_job
+
+    def timed(painter):
+        closing.append(time.perf_counter())
+        close(painter)
+        closing.append(time.perf_counter())
+
+    monkeypatch.setattr(print_support, "_close_job", timed)
     with PdfDocument.open(tmp_path / "in.pdf") as doc:
         print_support.print_document(None, doc, print_support.PrintOptions())
     beats.append(time.perf_counter())
-    assert max(b - a for a, b in zip(beats, beats[1:], strict=False)) < 1.0
+
+    def longest(times):
+        return max(b - a for a, b in zip(times, times[1:], strict=False))
+
+    start, end = closing
+    # Closing the job takes Windows 3 to 7 seconds, and used to be one long freeze.
+    assert longest([start, *(b for b in beats if start < b < end), end]) < 0.5
+    # Before that Windows looks the printers up: 1 to 2 seconds, longer for one
+    # on the network. The app's own log calls 4 seconds a freeze.
+    assert longest(beats) < 4
     with pymupdf.open(out, filetype="pdf") as made:
         assert made.page_count == 1
 
