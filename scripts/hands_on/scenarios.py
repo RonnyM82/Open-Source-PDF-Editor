@@ -295,8 +295,9 @@ def edit_list(run: Run) -> None:
     app.save()
     report.shot(app.shot(), "emptied")
     text = content_text(path)
-    kept = "• Payments by credit card incur a 2.5% "
-    report.check("the shortened bullet was saved", kept in text and "surcharge" not in text, text)
+    listed = paragraph(path, "• The above prices").text.replace("\xa0", " ")
+    wanted = terms.text.replace("\xa0", " ").removesuffix(" surcharge")
+    report.equal("the list was saved with its last bullet shortened", listed, wanted)
     report.check("the emptied item is gone", "Quotation is valid for" not in text)
     # The line of capitals under the list starts and ends with two of its own.
     report.equal("emptying a bulleted item leaves no stray bullet", text.count("•"), 3 + 4)
@@ -968,6 +969,7 @@ def window(run: Run) -> None:
     page = app.page(path)
     report.shot(app.shot(), "afterwards")
     seen = np.asarray(page_picture(app, page).convert("RGB"))
+    seen = seen[3:-3, 3:-3]  # its outermost pixels can be the dark area around it
     drawn = render(path, dpi=150)
     report.equal("the page is drawn in full afterwards", marks_apart(seen, drawn), (0, 0))
     noticed = marks_apart(without_a_patch(seen), drawn)[0]

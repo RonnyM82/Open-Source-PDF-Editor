@@ -96,6 +96,8 @@ def content_lines(path: Path, page: int = 0) -> list[str]:
         sheet = doc[page]  # an annotation dies with the page object it came from
         while (annot := sheet.first_annot) is not None:
             sheet.delete_annot(annot)
+        for box in [w for w in sheet.widgets() if w.is_signed]:
+            sheet.delete_widget(box)  # its stamp is text too
         with pymupdf.open(stream=doc.tobytes(), filetype="pdf") as clean:
             text = clean[page].get_text().replace("\xa0", " ")
     return [" ".join(line.split()) for line in text.splitlines() if line.strip()]
