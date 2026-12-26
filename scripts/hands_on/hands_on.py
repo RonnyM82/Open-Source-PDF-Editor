@@ -10,6 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import form_scenarios  # noqa: F401 - adds its scenarios to the list
 from app import default_printer, extract_portable, restore_default_printer
 from checks import Report, now
 from scenarios import SCENARIOS, SELF_TEST, WRONG_ON_PURPOSE, Run
