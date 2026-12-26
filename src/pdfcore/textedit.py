@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pymupdf
 
+from pdfcore import redaction
 from pdfcore.lists import (
     ListMarker,
     is_bullet_only,
@@ -1072,7 +1073,8 @@ def _draw_rule(
 
 def _apply_text_only_redactions(page: pymupdf.Page) -> None:
     """Apply pending redactions removing ONLY text — images/line-art preserved."""
-    page.apply_redactions(
+    redaction.apply(
+        page,
         images=pymupdf.PDF_REDACT_IMAGE_NONE,
         graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
         text=pymupdf.PDF_REDACT_TEXT_REMOVE,
@@ -1249,7 +1251,8 @@ def _remove_member_rules(page: pymupdf.Page, spans: Sequence[TextSpan]) -> None:
         return
     for rect in candidates:
         page.add_redact_annot(rect)
-    page.apply_redactions(
+    redaction.apply(
+        page,
         images=pymupdf.PDF_REDACT_IMAGE_NONE,
         graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
         text=pymupdf.PDF_REDACT_TEXT_NONE,

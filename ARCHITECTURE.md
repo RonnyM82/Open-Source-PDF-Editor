@@ -99,6 +99,9 @@ Redaction is **destructive at the PDF level** and geometric: it removes every
 glyph whose box intersects the band, including unrelated text that happens to
 overlap. The engine therefore captures overlapping "foreign" spans before
 redacting and repairs them after, so an edit removes only the text it meant to.
+Every redaction goes through `pdfcore/redaction.py`, which works around faults in
+the way MuPDF rewrites the rest of the page: call `redaction.apply`, never
+`page.apply_redactions`.
 Because reinserted text is non-embedded base-14, every viewer substitutes old and
 new text identically — consistent fidelity rather than chasing pixel-parity with
 one viewer.

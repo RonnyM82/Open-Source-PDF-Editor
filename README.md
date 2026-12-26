@@ -360,7 +360,7 @@ launching a second copy.
 
 ## Licensing (AGPL-3.0)
 
-This app bundles **PyMuPDF**, which is licensed under the GNU **AGPL-3.0**.
+This app bundles **PyMuPDF** 2.2, which is licensed under the GNU **AGPL-3.0**.
 Because AGPL-3.0 is copyleft, **the combined work is distributed under AGPL-3.0**
 (see [LICENSE](LICENSE)) — and any fork or redistribution inherits the same
 licence. If you distribute a binary of this app (or a derivative), you must make
@@ -375,7 +375,8 @@ Apache-2.0), and **Jinja2** (BSD-3-Clause), plus — for OCR — **pytesseract**
 engine (Apache-2.0) shipped as a bundled asset in packaged builds. Digital
 signing brings **pyHanko** (MIT) and **cryptography** (Apache-2.0 OR
 BSD-3-Clause) with their dependency stack, which includes **aiohttp**
-(Apache-2.0 AND MIT). Full third-party attribution and
+(Apache-2.0 AND MIT). PyMuPDF itself brings **NumPy** (BSD-3-Clause and others),
+**PyYAML** (MIT) and **psutil** (BSD-3-Clause). Full third-party attribution and
 licences are in [NOTICE](NOTICE).
 
 This is a desktop application, not a network service, so the AGPL's section 13

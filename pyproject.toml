@@ -11,7 +11,10 @@ requires-python = ">=3.12"
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE"]
 dependencies = [
-    "pymupdf==1.28.0",
+    # 2.2, not 2.3: 2.3 splits a paragraph after a line ending in a very small
+    # character. Any move needs tests/test_redaction.py re-read (see
+    # docs/form-filling-plan.md, "What F3 did").
+    "pymupdf==2.2",
     "PySide6==6.11.3",
     "qt-material==2.17",
     "QtAwesome==1.4.2",

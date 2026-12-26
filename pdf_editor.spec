@@ -3,7 +3,7 @@
 # Build via:  .\scripts\package.ps1   (or: pyinstaller pdf_editor.spec --noconfirm)
 #
 # Notes:
-# - PyMuPDF 1.28 bundles its native MuPDF binaries INSIDE the `pymupdf` wheel
+# - PyMuPDF 2.2 bundles its native MuPDF binaries INSIDE the `pymupdf` wheel
 #   (there is no separate `pymupdfb` package installed here). collect_dynamic_libs
 #   ensures those binaries land in the bundle even if analysis misses them.
 # - PySide6's Qt plugins (platforms/imageformats) are handled by PyInstaller's

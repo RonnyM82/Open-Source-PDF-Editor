@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pymupdf
 
+from pdfcore import redaction
+
 
 @dataclass(frozen=True)
 class ImageInfo:
@@ -164,7 +166,8 @@ def _remove_image(
         if redact_rect.intersects(pymupdf.Rect(other.bbox)):
             raise ValueError(f"Another image overlaps this one — {verb} it would destroy both.")
     page.add_redact_annot(redact_rect)
-    page.apply_redactions(
+    redaction.apply(
+        page,
         images=pymupdf.PDF_REDACT_IMAGE_REMOVE,
         graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
         text=pymupdf.PDF_REDACT_TEXT_NONE,
@@ -223,6 +226,17 @@ def _placement_rotation(page: pymupdf.Page, target: ImageInfo) -> int:
     return page.rotation % 360  # placement not found: page-upright fallback
 
 
+def _largest_fit(
+    rect: tuple[float, float, float, float], width: float, height: float
+) -> tuple[float, float, float, float]:
+    """The largest ``width``:``height`` rectangle inside ``rect``, centred."""
+    x0, y0, x1, y1 = rect
+    scale = min((x1 - x0) / width, (y1 - y0) / height)
+    half_w, half_h = width * scale / 2, height * scale / 2
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    return cx - half_w, cy - half_h, cx + half_w, cy + half_h
+
+
 def _reinsert_image(
     doc: pymupdf.Document,
     page_index: int,
@@ -241,6 +255,10 @@ def _reinsert_image(
     not the object), so inserting it by xref afterwards works. ``rotate``
     None preserves the placement's current rotation (read back from its
     transform BEFORE the redaction removes it).
+
+    The image fills ``new_rect`` exactly, so the caller decides its shape. Left
+    to itself ``insert_image`` goes back to the picture's own proportions and
+    un-stretches an image the document shows stretched (F3).
     """
     if target.xref <= 0:
         raise ValueError("this image can't be repositioned (no reusable reference)")
@@ -255,7 +273,10 @@ def _reinsert_image(
     w, h = min(w, page_w), min(h, page_h)
     nx0 = min(max(x0, 0.0), max(0.0, page_w - w))
     ny0 = min(max(y0, 0.0), max(0.0, page_h - h))
-    rect = pymupdf.Rect(nx0, ny0, nx0 + w, ny0 + h)
+    # Clamping an image bigger than the page must not squash it either.
+    nx0, ny0, nx1, ny1 = _largest_fit((nx0, ny0, nx0 + w, ny0 + h), x1 - x0, y1 - y0)
+    w, h = nx1 - nx0, ny1 - ny0
+    rect = pymupdf.Rect(nx0, ny0, nx1, ny1)
 
     # A pure translation (same size) carries callout targets on the image
     # along with it; resize/rotate only preserve the comments.
@@ -266,7 +287,7 @@ def _reinsert_image(
         if abs(dx) > 0.01 or abs(dy) > 0.01:
             moved = (target.bbox, dx, dy)
     _remove_image(doc, page_index, target, verb, moved=moved)
-    page.insert_image(rect, xref=target.xref, rotate=rotate % 360)
+    page.insert_image(rect, xref=target.xref, rotate=rotate % 360, keep_proportion=False)
 
 
 def rotate_image(
@@ -325,12 +346,14 @@ def resize_image(
     """Resize the image at ``target`` to ``new_rect`` (unrotated page points).
 
     The same image object is re-placed at the new rectangle (transparency
-    intact); ``insert_image`` keeps the image's proportion within it. The rect
-    is normalized and must be at least ``_MIN_IMAGE_SIDE`` on each side.
+    intact), as large as fits with the proportions it is SHOWN at. The rect is
+    normalized and must be at least ``_MIN_IMAGE_SIDE`` on each side.
     """
     x0, y0, x1, y1 = new_rect
     x0, x1 = sorted((x0, x1))
     y0, y1 = sorted((y0, y1))
     if (x1 - x0) < _MIN_IMAGE_SIDE or (y1 - y0) < _MIN_IMAGE_SIDE:
         raise ValueError("that image size is too small")
-    _reinsert_image(doc, page_index, target, (x0, y0, x1, y1), "resizing")
+    tx0, ty0, tx1, ty1 = target.bbox
+    fitted = _largest_fit((x0, y0, x1, y1), tx1 - tx0, ty1 - ty0)
+    _reinsert_image(doc, page_index, target, fitted, "resizing")

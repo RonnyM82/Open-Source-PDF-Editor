@@ -3086,7 +3086,7 @@ def _inserted_box_pdf(tmp_path, *, below=True, right_of=None, image=False):
     if image:
         pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 8, 8))
         pix.set_rect(pix.irect, (200, 40, 40))
-        page.insert_image(pymupdf.Rect(300, 108, 340, 122), pixmap=pix)
+        page.insert_image(pymupdf.Rect(300, 108, 340, 122), pixmap=pix, keep_proportion=False)
     doc.save(str(path))
     doc.close()
     return path
@@ -3321,7 +3321,7 @@ def test_available_width_stays_generous_over_an_image(tmp_path):
     page = doc.new_page(width=595, height=842)
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 8, 8))
     pix.set_rect(pix.irect, (200, 40, 40))
-    page.insert_image(pymupdf.Rect(150, 90, 420, 200), pixmap=pix)
+    page.insert_image(pymupdf.Rect(150, 90, 420, 200), pixmap=pix, keep_proportion=False)
     doc.save(str(path))
     doc.close()
     with PdfDocument.open(path) as pdoc:

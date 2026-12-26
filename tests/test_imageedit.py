@@ -486,3 +486,67 @@ def test_insert_image_upright_on_rotated_page(tmp_path):
         reopened.close()
     assert max(v_top) < 90, f"viewed top not dark: {v_top} vs bottom {v_bot}"
     assert max(v_bot) > 180, f"viewed bottom not light: {v_bot}"
+
+
+# --- stretched images (F3) ---------------------------------------------------
+
+
+def _stretched_pdf(path, size, rect, rotation=0):
+    """An image forced into ``rect`` whatever its own proportions, its LEFT half
+    dark. PDF writers do this; ``insert_image`` only when told to."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, *size))
+    pix.clear_with(200)
+    pix.set_rect(pymupdf.IRect(0, 0, size[0] // 2, size[1]), (20, 20, 20))
+    page.insert_image(pymupdf.Rect(rect), pixmap=pix, keep_proportion=False)
+    page.set_rotation(rotation)
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
+STRETCHED = [((40, 40), (100, 100, 260, 160)), ((60, 40), (100, 100, 180, 300))]
+
+
+@pytest.mark.parametrize("rotation", [0, 90])
+@pytest.mark.parametrize("size, rect", STRETCHED)
+def test_moving_a_stretched_image_keeps_its_shape(tmp_path, size, rect, rotation):
+    src = _stretched_pdf(tmp_path / "s.pdf", size, rect, rotation)
+    out = tmp_path / "o.pdf"
+    with PdfDocument.open(src) as doc:
+        doc.move_image(0, doc.images(0)[0], (20.0, 30.0))
+        doc.save(out)
+    (info,) = _images(out)
+    expected = (rect[0] + 20, rect[1] + 30, rect[2] + 20, rect[3] + 30)
+    with PdfDocument.open(out) as doc:
+        assert doc.images(0)[0].bbox == pytest.approx(expected, abs=0.1)
+    if rotation == 0:
+        middle = (expected[1] + expected[3]) / 2
+        assert max(_pixel(out, expected[0] + 10, middle)) < 60  # dark half still left
+        assert min(_pixel(out, expected[2] - 10, middle)) > 150
+
+
+@pytest.mark.parametrize("size, rect", STRETCHED)
+def test_rotating_a_stretched_image_swaps_its_sides(tmp_path, size, rect):
+    src, out = _stretched_pdf(tmp_path / "s.pdf", size, rect), tmp_path / "o.pdf"
+    with PdfDocument.open(src) as doc:
+        doc.rotate_image(0, doc.images(0)[0], -90)  # clockwise as viewed
+        doc.save(out)
+    (info,) = _images(out)
+    x0, y0, x1, y1 = info["bbox"]
+    assert (x1 - x0, y1 - y0) == pytest.approx((rect[3] - rect[1], rect[2] - rect[0]), abs=0.1)
+    assert max(_pixel(out, (x0 + x1) / 2, y0 + 10)) < 60  # left half is now on top
+    assert min(_pixel(out, (x0 + x1) / 2, y1 - 10)) > 150
+
+
+@pytest.mark.parametrize("size, rect", STRETCHED)
+def test_resizing_a_stretched_image_keeps_its_proportions(tmp_path, size, rect):
+    src, out = _stretched_pdf(tmp_path / "s.pdf", size, rect), tmp_path / "o.pdf"
+    w, h = rect[2] - rect[0], rect[3] - rect[1]
+    with PdfDocument.open(src) as doc:
+        doc.resize_image(0, doc.images(0)[0], (100, 100, 100 + w / 2, 100 + h / 2 + 40))
+        doc.save(out)
+    (info,) = _images(out)
+    x0, y0, x1, y1 = info["bbox"]
+    assert (x1 - x0, y1 - y0) == pytest.approx((w / 2, h / 2), abs=0.1)
