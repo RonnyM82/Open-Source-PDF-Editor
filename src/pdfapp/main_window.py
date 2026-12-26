@@ -147,6 +147,8 @@ def _dropped_pdf_paths(mime: QMimeData) -> list[Path]:
 #    Numbered toggles + indent buttons joined the Text style toolbar.
 _STATE_VERSION = 6
 
+_OPENING_HINT = "Open a PDF to begin."
+
 
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
@@ -2846,7 +2848,9 @@ class MainWindow(QMainWindow):
         self._thumbs_action.blockSignals(False)
 
         if not has:
-            self.statusBar().showMessage("Open a PDF to begin.")
+            self.statusBar().showMessage(_OPENING_HINT)
+        elif self.statusBar().currentMessage() == _OPENING_HINT:
+            self.statusBar().clearMessage()
         self._rebuild_window_menu()
         self._update_title()
 

@@ -274,6 +274,8 @@ def edit_list(run: Run) -> None:
     """Bulleted text: a small edit is accepted, and emptying an item removes it."""
     report = run.report
     path = run.copy("sample_quote.pdf")
+    original = run.work / "original.pdf"
+    shutil.copy2(path, original)
     terms = paragraph(path, "• The above prices")
     last = paragraph(path, "• Quotation is valid")
     app = run.open(path)
@@ -298,6 +300,8 @@ def edit_list(run: Run) -> None:
     report.check("the emptied item is gone", "Quotation is valid for" not in text)
     # The line of capitals under the list starts and ends with two of its own.
     report.equal("emptying a bulleted item leaves no stray bullet", text.count("•"), 3 + 4)
+    left = [round(paragraph(p, "• The above prices").bbox[0]) for p in (path, original)]
+    report.equal("the bullets are where they were", left[0], left[1])
     run.close(app)
 
 
