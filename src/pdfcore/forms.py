@@ -814,6 +814,13 @@ def _has_widgets(doc: pymupdf.Document, n: int) -> bool:
     return any(kind == pymupdf.PDF_ANNOT_WIDGET for _, kind, *_ in doc.page_annot_xrefs(n))
 
 
+def empty_signature_rects(doc: pymupdf.Document, n: int) -> list[tuple]:
+    """Where page ``n`` has a signature box nobody has signed."""
+    if not _has_widgets(doc, n):
+        return []
+    return [f.bbox for f in fields_on_page(doc, n) if f.kind == SIGNATURE and not f.signed]
+
+
 def _head(obj):
     """The dictionary that carries a field's value: the nearest one with a name."""
     while not _get(obj, "T").m_internal and _get(obj, "Parent").m_internal:
@@ -1421,6 +1428,7 @@ def _glyph_width(font, glyph: int) -> float:
 # --------------------------------------------------------------------------
 def prepare_for_print(doc: pymupdf.Document) -> dict[int, int | None]:
     """Hide the fields marked "do not print" and show the print-only ones.
+    Empty signature boxes are hidden too, for the tag MuPDF draws in them.
 
     Returns their original flags for :func:`restore_after_print`, which MUST be
     called afterwards. Nothing is redrawn; drawing reads the flags live.
@@ -1435,6 +1443,8 @@ def prepare_for_print(doc: pymupdf.Document) -> dict[int, int | None]:
             stored = _get(obj, "F")
             flags = _mupdf.pdf_to_int(stored)
             wanted = flags & ~_F_NO_VIEW if flags & _F_PRINT else flags | _F_HIDDEN
+            if _text(_inherited(obj, "FT")) == "Sig" and not _inherited(obj, "V").m_internal:
+                wanted = flags | _F_HIDDEN  # MuPDF's own "SIGN" tag, not the form's
             if wanted != flags:
                 changed[_mupdf.pdf_to_num(obj)] = flags if stored.m_internal else None
                 _put_flags(obj, wanted)

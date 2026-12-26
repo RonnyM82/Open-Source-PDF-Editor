@@ -83,17 +83,19 @@ def page_words(
     Review-comment annotation text LEAKS into ``get_text("words")`` (E11
     probe), so comment words are dropped by default — Extract Text always
     excludes them (user decision) and search includes them only via its
-    opt-in checkbox.
+    opt-in checkbox. The "SIGN" tag MuPDF draws in an empty signature box is
+    never the document's text, so it is always dropped.
     """
+    from pdfcore import comments as comments_module
+    from pdfcore import forms
+
     words = [
         Word(text=row[4], bbox=(row[0], row[1], row[2], row[3]))
         for row in doc[page_index].get_text("words")
     ]
-    if include_comments:
-        return words
-    from pdfcore import comments as comments_module
-
-    rects = comments_module.comment_rects(doc, page_index)
+    rects = forms.empty_signature_rects(doc, page_index)
+    if not include_comments:
+        rects = [*rects, *comments_module.comment_rects(doc, page_index)]
     if not rects:
         return words
     return [

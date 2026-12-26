@@ -1,8 +1,8 @@
 # PDF Editor — free, open-source PDF viewer & editor for Windows
 
 **PDF Editor is a free, open-source PDF viewer and editor for Windows.** View and
-navigate PDFs, edit text and images directly on the page, OCR scanned documents,
-merge / split / reorder pages, add highlights and comments, and print — in a fast,
+navigate PDFs, edit text and images directly on the page, fill in and sign forms,
+OCR scanned documents, merge / split / reorder pages, add highlights and comments, and print — in a fast,
 themed desktop app that runs fully offline. No account, no subscription, no cloud.
 
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
@@ -87,6 +87,17 @@ gestures" lists every interaction.
 | Zoom in / out | Ctrl+= / Ctrl+- | Print | Ctrl+P |
 | Undo / Redo | Ctrl+Z / Ctrl+Y | Edit mode | Ctrl+E |
 
+**Form filling:** open a PDF form and its boxes are shaded. Click one to type,
+tick it or pick from its list, in Markup or Edit mode alike. Tab and Shift+Tab move
+through the form in its own order, Enter keeps an entry and Esc gives it up. The
+form's own totals, dates and number formats work as you go, and an entry the form
+doesn't accept is refused with the reason next to the box. The form's Reset button
+works, everything can be undone, and a protected form that allows only filling can
+still be filled. Click an empty signature box to sign the form in place, once
+everything else is filled in: a signed form is locked, because any change would
+break the signature. Not covered: designing or adding form fields, XFA forms made
+with Adobe LiveCycle, and buttons that send the form over the internet.
+
 **Digital signing:** real cryptographic signatures via
 [pyHanko](https://github.com/MatthiasValvekens/pyHanko), from the **Sign**
 menu — drag where the signature should appear (your signature image becomes
@@ -112,7 +123,7 @@ signatures with your consent (offering Save As… so the signed original
 survives) — an edited file is honestly unsigned rather than carrying broken
 signatures that readers flag as tampering.
 
-Full text reflow and form filling are out of scope.
+Full text reflow is out of scope.
 
 **Search & Extract Text:** find text across the document (Ctrl+F) and Tools →
 Extract text. Both work on normal PDFs and, for pages with **no text layer**
@@ -138,7 +149,7 @@ no real data.
 - **Fast native desktop app** — powered by PyMuPDF, with a modern dark/light UI.
 
 Scope note: this is a focused viewer/editor, not a full Adobe Acrobat replacement —
-form filling and full text reflow are intentionally out of scope.
+designing forms and full text reflow are intentionally out of scope.
 
 ## FAQ
 
@@ -158,6 +169,11 @@ tested.
 Yes. In edit mode you click text to edit it in place (single line or a whole
 paragraph), and you can move, resize, replace, or delete images too.
 
+**Can it fill in PDF forms?**
+Yes. Click a box and type, tick or choose. The form's own totals are worked out as
+you go, and you can sign in the form's signature box. XFA forms made with Adobe
+LiveCycle aren't supported.
+
 **Can it read scanned PDFs / PDFs with no text layer?**
 Yes. It has built-in OCR (a bundled Tesseract engine) so you can search and extract
 text from scanned or outlined-text documents.
@@ -170,10 +186,10 @@ insert pages.
 See [Set PDF Editor as your default PDF viewer](#set-pdf-editor-as-your-default-pdf-viewer).
 
 **Is it a replacement for Adobe Acrobat?**
-It covers everyday viewing, editing, page organisation, printing, OCR,
+It covers everyday viewing, editing, form filling, page organisation, printing, OCR,
 cryptographic digital signing (Sign menu), and password protection with
 Acrobat-style permission restrictions (File → Protect document…). It does
-**not** do AcroForm filling or full document reflow.
+**not** design new forms or do full document reflow.
 
 ## Setup (Windows, PowerShell)
 

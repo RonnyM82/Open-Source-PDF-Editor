@@ -44,6 +44,10 @@ from pdfcore.forms import FormField
 _AUTO_SIZE = 12.0  # points: the largest an "automatic" text size gets
 _SMALLEST_PX = 9  # nobody can read what they type below this
 _NOTE_MS = 9000
+NO_SIGNING_NOTE = (
+    "A signed copy would lose this document's protection, so its owner's password "
+    "is needed first. Use File > Unlock document."
+)
 OVERFLOW_NOTE = "This entry is longer than its box, so part of it can't be seen or printed."
 _ALIGN = {
     "left": Qt.AlignmentFlag.AlignLeft,
@@ -234,7 +238,10 @@ class FormFiller(QObject):
         if item is None:
             return False
         if self.can_sign(item):
-            self._view.signatureBoxClicked.emit(n, item.name)
+            if self._view.document.permissions.can_modify:
+                self._view.signatureBoxClicked.emit(n, item.name)
+            else:  # the same rule as the Sign menu
+                self.say(NO_SIGNING_NOTE, item)
             return True
         if self.lock_reason:
             self.say(self.lock_reason, item)

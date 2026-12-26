@@ -80,6 +80,21 @@ _SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         ],
     ),
     (
+        "Forms",
+        [
+            ("Click a shaded box", "Type in it, tick it, or open its list — no Edit mode needed"),
+            ("Tab / Shift+Tab", "Keeps the entry and goes to the next / previous box"),
+            ("Enter", "Keeps the entry (Ctrl+Enter in a box with several lines)"),
+            ("Esc", "Puts back what the box held before"),
+            ("Space / arrow keys", "Ticks the box you're on / changes a drop-down"),
+            (
+                "Click an empty signature box",
+                "Signs the form in that box and saves a signed copy — do this last, "
+                "because a signed form can't be changed",
+            ),
+        ],
+    ),
+    (
         "Insert & highlight",
         [
             (

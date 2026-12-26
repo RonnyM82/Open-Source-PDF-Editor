@@ -99,6 +99,27 @@ def test_clicking_the_box_opens_the_sign_window(window, tmp_path, monkeypatch, e
     assert asked == [{"page_index": 0, "rect": None, "field_name": "signature"}]
 
 
+def test_a_protected_form_is_not_signed_without_its_password(window, tmp_path, monkeypatch):
+    """Signing makes an unprotected copy, which filling alone does not allow."""
+    path = tmp_path / "protected.pdf"
+    with pymupdf.open(_form(tmp_path)) as doc:
+        doc.save(
+            path,
+            encryption=pymupdf.PDF_ENCRYPT_AES_256,
+            owner_pw="owner",
+            permissions=pymupdf.PDF_PERM_FORM,
+        )
+    window.open_path(path)
+    view = window.active_view
+    asked, said = _catch_flow(window, monkeypatch), []
+    view.editWarning.connect(said.append)
+    _press(view, "signature")
+    assert asked == [] and "Unlock document" in said[-1]
+    assert view.document.unlock("owner")
+    _press(view, "signature")
+    assert len(asked) == 1
+
+
 def test_what_is_being_typed_is_signed_too(window, tmp_path, signer):
     from PySide6.QtTest import QTest
 

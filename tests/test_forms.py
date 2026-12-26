@@ -790,6 +790,26 @@ def test_do_not_print_fields_are_hidden_only_while_printing(form):
     assert min(form._doc[0].get_pixmap(clip=(72, 210, 250, 230)).samples) < 100
 
 
+def test_the_sign_here_tag_is_shown_but_never_printed(tmp_path):
+    """MuPDF draws an orange SIGN tag in an empty signature box. It is not part
+    of the file, and no other program shows it."""
+    b = fb.FormBuilder(1)
+    b.field(0, (72, 60, 250, 100), "signature", ft="Sig")
+    with PdfDocument.open(b.save(tmp_path / "t.pdf")) as doc:
+
+        def colours() -> int:
+            pix = doc._doc[0].get_pixmap(clip=(74, 62, 248, 98))
+            return len({pix.pixel(x, y) for x in range(pix.width) for y in range(pix.height)})
+
+        assert colours() > 1, "nothing to hide: this test proves nothing"
+        before = _state(doc)
+        changed = doc.prepare_form_for_print()
+        assert colours() == 1
+        doc.restore_form_after_print(changed)
+        assert _state(doc) == before and colours() > 1
+        assert "SIGN" not in doc.page_text(0).text
+
+
 # --- Reader usage rights -----------------------------------------------------
 def test_usage_rights_seal_is_removed_when_filled(tmp_path):
     b = fb.FormBuilder(1)

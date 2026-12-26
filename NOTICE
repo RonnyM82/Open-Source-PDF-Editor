@@ -16,6 +16,8 @@ This product bundles the following third-party components:
 - MuPDF  (https://mupdf.com/)
     License: GNU AGPL-3.0
     The native PDF engine, shipped inside the PyMuPDF package.
+    It includes MuJS (ISC licence), which this app uses to run the
+    calculations and checks built into PDF forms.
 
   A development environment also gets packages PyMuPDF requires but this app
   does not use: PyMuPDF Layout and PyMuPDF4LLM (AGPL-3.0), NumPy (BSD-3-Clause
