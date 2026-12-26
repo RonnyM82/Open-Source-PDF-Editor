@@ -117,7 +117,8 @@ class Permissions:
             can_modify=bool(mask & pymupdf.PDF_PERM_MODIFY),
             can_copy=bool(mask & pymupdf.PDF_PERM_COPY),
             can_annotate=bool(mask & pymupdf.PDF_PERM_ANNOTATE),
-            can_fill_forms=bool(mask & pymupdf.PDF_PERM_FORM),
+            # ISO 32000 table 22: the commenting bit also allows form filling.
+            can_fill_forms=bool(mask & (pymupdf.PDF_PERM_FORM | pymupdf.PDF_PERM_ANNOTATE)),
             can_assemble=bool(mask & pymupdf.PDF_PERM_ASSEMBLE),
         )
 

@@ -48,6 +48,8 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Lets test modules share tests/form_builder.py (importlib mode adds no paths).
+pythonpath = ["tests"]
 addopts = ["--import-mode=importlib"]
 
 [tool.ruff]

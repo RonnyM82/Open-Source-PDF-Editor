@@ -15,6 +15,7 @@ import pymupdf
 from pdfcore import (
     boxregistry,
     comments,
+    forms,
     imageedit,
     invoice,
     links,
@@ -950,6 +951,41 @@ class PdfDocument:
         """Turn every URL/email on page ``n`` into a styled hyperlink; returns
         how many were linked."""
         return links.link_detected_urls(self._doc, n, style=style)
+
+    # --- forms (pdfcore.forms) -------------------------------------------
+    @property
+    def has_form(self) -> bool:
+        """True when the document has form fields (or is an XFA form)."""
+        return forms.has_form(self._doc)
+
+    def form_lock_reason(self) -> str | None:
+        """Why no field may be filled (signed, XFA, permissions), or None."""
+        return forms.lock_reason(self._doc)
+
+    def form_fields(self, n: int) -> list[forms.FormField]:
+        """The boxes on page ``n``, in Tab order."""
+        return forms.fields_on_page(self._doc, n)
+
+    def form_field(self, n: int, xref: int) -> forms.FormField:
+        return forms.find_field(self._doc, n, xref)
+
+    def fill_field(self, n: int, xref: int, value) -> forms.FillResult:
+        """Fill one box and update the totals; see :func:`pdfcore.forms.fill`."""
+        return forms.fill(self._doc, n, xref, value)
+
+    def form_button_action(self, n: int, xref: int) -> forms.ButtonAction:
+        return forms.button_action(self._doc, n, xref)
+
+    def reset_form(self, names: Iterable[str] = (), *, exclude: bool = True) -> forms.FillResult:
+        """Put fields back to their original values; see :func:`pdfcore.forms.reset`."""
+        return forms.reset(self._doc, names, exclude=exclude)
+
+    def prepare_form_for_print(self) -> dict[int, int | None]:
+        """Hide "do not print" fields; undo with :meth:`restore_form_after_print`."""
+        return forms.prepare_for_print(self._doc)
+
+    def restore_form_after_print(self, changed: dict[int, int | None]) -> None:
+        forms.restore_after_print(self._doc, changed)
 
     # --- snapshots (Phase 2 undo) ----------------------------------------
     def snapshot(self) -> bytes:
