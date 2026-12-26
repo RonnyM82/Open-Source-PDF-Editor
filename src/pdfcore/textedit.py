@@ -2181,6 +2181,15 @@ def _text_band(origin_y: float, size: float) -> tuple[float, float]:
     return origin_y - 0.8 * size, origin_y + 0.25 * size
 
 
+def _under(rect: tuple[float, float, float, float], para: Paragraph) -> bool:
+    """Whether a form box already lies over the paragraph's own text, so that
+    keeping clear of it is no longer possible."""
+    return any(
+        rect[0] < s.bbox[2] and rect[2] > s.bbox[0] and rect[1] < s.origin[1] < rect[3]
+        for s in para.spans
+    )
+
+
 def available_wrap_width(doc: pymupdf.Document, page_index: int, para: Paragraph) -> float:
     """How wide ``para`` may set text without printing over anything to its
     right (the honest wrap width for a user-INSERTED text box).
@@ -2208,6 +2217,7 @@ def available_wrap_width(doc: pymupdf.Document, page_index: int, para: Paragraph
     registered box owns. A pre-existing document paragraph has a real column
     width, and widening that would re-wrap real documents.
     """
+    from pdfcore import forms as forms_module
     from pdfcore import imageedit as imageedit_module
 
     x0 = para.bbox[0]
@@ -2249,8 +2259,11 @@ def available_wrap_width(doc: pymupdf.Document, page_index: int, para: Paragraph
             # LEFT of the box (bbox[2] <= x0, the label-beside-a-value row)
             # never caps rightward growth.
             limit = min(limit, ink)
-    for image in imageedit_module.images_on_page(doc, page_index):
-        ix0, iy0, ix1, iy1 = image.bbox
+    boxes = [r for r in forms_module.box_rects(doc, page_index) if not _under(r, para)]
+    for ix0, iy0, ix1, iy1 in [
+        *(image.bbox for image in imageedit_module.images_on_page(doc, page_index)),
+        *boxes,
+    ]:
         # Images deliberately keep the bbox[0] > x0 rule WITHOUT a straddle
         # cap: a box placed ON an image is a label on a diagram, the image is
         # its background, and capping to ink would re-refuse the very growth
@@ -2496,12 +2509,18 @@ def replace_paragraph_runs(
                 and not (orig_first - tol <= first_baseline + i * pitch_val <= orig_last + tol)
             ]
             if outside:
+                from pdfcore import forms as forms_module
+
                 members = set(para.spans)
-                for other in extract_spans(doc, page_index):
-                    if other in members or not other.text.strip():
-                        continue
-                    o_top = other.origin[1] - 0.8 * other.size
-                    o_bot = other.origin[1] + 0.25 * other.size
+                occupied = [
+                    (o.bbox[0], o.origin[1] - 0.8 * o.size, o.bbox[2], o.origin[1] + 0.25 * o.size)
+                    for o in extract_spans(doc, page_index)
+                    if o not in members and o.text.strip()
+                ]
+                occupied += [
+                    r for r in forms_module.box_rects(doc, page_index) if not _under(r, para)
+                ]
+                for o_left, o_top, o_right, o_bot in occupied:
                     for b, line in outside:
                         size = max(f.style.size for f in line)
                         x0 = origin_x + hang + line_shift(line) + line[0].x
@@ -2509,14 +2528,14 @@ def replace_paragraph_runs(
                         if (
                             b - 0.8 * size < o_bot
                             and b + 0.25 * size > o_top
-                            and x0 < other.bbox[2]
-                            and x1 > other.bbox[0]
+                            and x0 < o_right
+                            and x1 > o_left
                         ):
                             raise ValueError(
                                 "The edited text needs more lines than the paragraph "
                                 "box has, and the space it would grow into is already "
-                                "occupied by other text — shorten the text or remove "
-                                "a line break."
+                                "occupied by other text or a form box — shorten the "
+                                "text or remove a line break."
                             )
 
     from pdfcore import comments as comments_module

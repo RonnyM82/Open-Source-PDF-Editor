@@ -807,7 +807,11 @@ class DocumentView(QWidget):
         self._search_timer.start()
 
     def run_search(self) -> None:
-        """Search the whole document now (debounce flushed).
+        """Search the whole document now (debounce flushed)."""
+        self._search_from(0)
+
+    def _search_from(self, start: int) -> None:
+        """Search and show hit number ``start``, counting on past the end.
 
         Native pages via the engine; scanned pages via cached OCR words when
         this view has opted in (SR4) — the SAME matcher either way. A page is
@@ -826,9 +830,9 @@ class DocumentView(QWidget):
             hits.extend(ocr_hits)
             hits.sort(key=lambda h: h.page_index)
         self._search_hits = hits
-        self._search_index = 0 if hits else -1
+        self._search_index = -1
         if hits:
-            self._go_to_hit(0)
+            self._go_to_hit(start % len(hits))
         else:
             self._search_bar.set_status(self._no_match_message(ocr_found_nothing))
             self._push_search_chrome()
@@ -918,12 +922,15 @@ class DocumentView(QWidget):
         self._step_match(-1)
 
     def _step_match(self, delta: int) -> None:
+        at = self._search_index
+        self.forms.leave()  # storing a form entry drops the hits
         # Enter with a pending debounce (or before any run) searches NOW —
         # landing on the first hit IS the step the user asked for.
         if self._search_timer.isActive() or (
             not self._search_hits and self._search_bar.query().strip()
         ):
-            self.run_search()
+            fresh = self._search_timer.isActive() or at < 0
+            self._search_from(0 if fresh else at + delta)
             return
         if not self._search_hits:
             return
@@ -1059,6 +1066,7 @@ class DocumentView(QWidget):
 
     def extract_current_page(self, out: Path) -> bool:
         """Export the current page, including unsaved edits, to ``out``."""
+        self._commit_open_editor()
         try:
             source = self._doc.source
             if source is not None and out.resolve() == source.resolve():
@@ -1086,7 +1094,7 @@ class DocumentView(QWidget):
         elif self._para_editor.is_editing:
             self._para_editor.setFocus()
 
-    def _commit_open_editor(self) -> None:
+    def _commit_open_editor(self) -> bool:
         """Commit whichever in-place editor is open (click-away / new action).
 
         Focus-out no longer dismisses the editors (so the style toolbar can be
@@ -1097,12 +1105,21 @@ class DocumentView(QWidget):
             self._editor.commit()
         elif self._para_editor.is_editing:
             self._para_editor.commit()
-        self.forms.leave()
+        return self.forms.leave()
 
-    def commit_open_editor(self) -> None:
+    def commit_open_editor(self) -> bool:
         """Take in whatever is still being typed, before printing, signing or
-        closing the document."""
-        self._commit_open_editor()
+        closing the document. False when a form box refused it."""
+        return self._commit_open_editor()
+
+    def undo(self) -> None:
+        """Undo, counting a form entry still being typed as the last change."""
+        if self.forms.leave():
+            self._undo_stack.undo()
+
+    def redo(self) -> None:
+        if self.forms.leave():
+            self._undo_stack.redo()
 
     def _on_point_activated(self, sx: float, sy: float, block: bool = False) -> None:
         """Double-click on the canvas: hit-test, open the matching editor.
@@ -4159,6 +4176,7 @@ class DocumentView(QWidget):
         already restored the pre-op state and marked itself obsolete (dropped
         from the stack) — only the error report is left to do here.
         """
+        self.forms.leave()  # an entry still being typed comes first
         command = SnapshotCommand(text, self, op, scope)
         self._undo_stack.push(command)
         if command.error is not None:

@@ -118,6 +118,7 @@ class FormFiller(QObject):
         self._opened_with: object = None  # what the editor held when it opened
         self._last: tuple[int, int] | None = None  # where Tab goes on from
         self._ours = False  # the change being refreshed is our own
+        self.refusal = ""  # why the last box left behind kept its old value
         self.note = QLabel(canvas.viewport())
         self.note.setWordWrap(True)
         self.note.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
@@ -234,7 +235,8 @@ class FormFiller(QObject):
 
     def press(self, n: int, px: float, py: float) -> bool:
         """A click at a page point. True when the form used it up."""
-        self.note.hide()
+        if not self.refusal:  # this click may be what caused the note
+            self.note.hide()
         item = self.field_at(n, px, py)
         if item is None:
             return False
@@ -302,6 +304,7 @@ class FormFiller(QObject):
     def open(self, item: FormField, *, by_key: bool = False) -> None:
         """Make ``item`` the active box and give it the keyboard."""
         self.close()
+        self._view._clear_selection()  # or Delete would act on that instead
         self.active = item
         self._last = (item.page_index, self._index(item))
         parent = self._canvas.viewport()
@@ -312,11 +315,12 @@ class FormFiller(QObject):
         elif item.kind == forms.LIST:
             editor = self._make_list(item, parent)
         elif item.multiline:
-            editor = QPlainTextEdit(item.value.replace("\r\n", "\n").replace("\r", "\n"), parent)
+            text = item.typed_value.replace("\r\n", "\n").replace("\r", "\n")
+            editor = QPlainTextEdit(text, parent)
             editor.moveCursor(QTextCursor.MoveOperation.End)
             editor.textChanged.connect(self._typed)
         else:
-            editor = QLineEdit(item.value, parent)
+            editor = QLineEdit(item.typed_value, parent)
             editor.setAlignment(_ALIGN.get(item.align, _ALIGN["left"]))
             if item.max_length and len(item.value) <= item.max_length:
                 editor.setMaxLength(item.max_length)
@@ -338,11 +342,12 @@ class FormFiller(QObject):
     def _make_drop_down(self, item: FormField, parent: QWidget) -> _DropDown:
         combo = _DropDown(parent)
         combo.setEditable(item.editable)
+        combo.setCompleter(None)  # it would turn "1" into "10" on leaving
         combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         combo.addItems([c.label for c in item.choices])
         combo.setCurrentIndex(item.selected[0] if item.selected else -1)
         if item.editable and not item.selected:
-            combo.setEditText(item.value)
+            combo.setEditText(item.typed_value)
         combo.picked.connect(self._on_picked)
         combo.currentIndexChanged.connect(self._typed)
         return combo
@@ -429,10 +434,13 @@ class FormFiller(QObject):
             self._view.stateChanged.emit()
         return ok
 
-    def leave(self) -> None:
-        """Clicking away: keep the entry if the form takes it, then close."""
-        self.accept()
+    def leave(self) -> bool:
+        """Clicking away: keep the entry if the form takes it, then close.
+        False when it was refused, with the reason in ``refusal``."""
+        ok = self.accept()
+        self.refusal = "" if ok else self.note.text()
         self.close()
+        return ok
 
     def _toggle(self) -> None:
         item = self.active
@@ -525,6 +533,12 @@ class FormFiller(QObject):
             # is nearly always open here, so the document would never get them.
             if self.editor is not None and not self.has_unsaved_entry:
                 event.ignore()
+                return True
+            return False
+        if event.type() == QEvent.Type.ShortcutOverride:
+            typing = isinstance(watched, QLineEdit | QPlainTextEdit)
+            if typing and event.matches(QKeySequence.StandardKey.DeleteEndOfWord):
+                event.accept()  # in Edit mode these keys delete the PAGE
                 return True
             return False
         if event.type() != QEvent.Type.KeyPress or self.editor is None:

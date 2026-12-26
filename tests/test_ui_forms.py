@@ -6,9 +6,22 @@ import pymupdf
 import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
-from form_builder import MULTI, MULTILINE, NUMBER, PUSH, READ_ONLY, FormBuilder, calc, date_scripts
+from form_builder import (
+    COMBO,
+    EDIT,
+    MULTI,
+    MULTILINE,
+    NUMBER,
+    PUSH,
+    READ_ONLY,
+    FormBuilder,
+    calc,
+    date_scripts,
+)
 from pdfapp.document_view import DocumentView
+from pdfapp.main_window import MainWindow
 from pdfcore import protect
 from pdfcore.document import PdfDocument
 
@@ -70,7 +83,7 @@ def press(view, name, which=0):
     boxes = [f for f in view.document.form_fields(view.current_page) if f.name == name]
     x0, y0, x1, y1 = boxes[which].bbox
     sx, sy = view._page_point_to_scene((x0 + x1) / 2, (y0 + y1) / 2, view.current_page)
-    view._commit_open_editor()
+    view._canvas.backgroundPressed.emit()
     view._on_select_drag_started(sx, sy)
 
 
@@ -469,6 +482,7 @@ def typing(qapp, tmp_path):
     window = MainWindow()
     window.open_path(b.save(tmp_path / "form.pdf"))
     window.show()
+    QApplication.processEvents()
     window.activateWindow()
     qapp.processEvents()
     view = window.active_view
@@ -500,3 +514,212 @@ def test_undo_key_takes_back_typing_first(typing):
     assert view.document.form_fields(0)[0].value == "Kiri", "only the typing went"
     QTest.keyClick(view.forms.editor, Qt.Key.Key_Z, control)
     assert view.document.form_fields(0)[0].value == ""
+
+
+# --- found by the review ----------------------------------------------------
+@pytest.fixture
+def window(qapp, tmp_path):
+    main = MainWindow()
+    main.open_path(build(tmp_path))
+    main.active_view.notes = []
+    main.active_view.editWarning.connect(main.active_view.notes.append)
+    yield main
+    main.hide()  # a visible window asks about unsaved changes
+    main.close()
+    main.deleteLater()
+
+
+@pytest.mark.parametrize(
+    "command", ["rotate_clockwise", "move_page_down", "highlight_selection", "blank page"]
+)
+def test_a_command_keeps_what_is_being_typed(open_view, command):
+    view = open_view()
+    view.set_edit_mode(command != "highlight_selection")
+    if command == "highlight_selection":
+        view._text_selection = view.document.text_lines(0)
+    write(view, "name", "Kiri")
+    if command == "blank page":
+        view.insert_blank_page(1)
+    else:
+        getattr(view, command)()
+    assert field(view, "name").value == "Kiri"
+    assert view.undo_stack.count() == 2
+    if command == "highlight_selection":
+        assert list(view.document._doc[0].annots())
+
+
+@pytest.mark.parametrize("typed", ["1", "Pat", "20"])
+def test_an_open_ended_choice_stores_what_was_typed(window, tmp_path, typed):
+    """The list filled in the rest of "1" as "10"."""
+    b = FormBuilder(pages=1)
+    b.field(0, (100, 60, 300, 80), "first")
+    b.choice(0, (100, 100, 200, 120), "year", ["10", "15", "Patricia"], ff=COMBO | EDIT)
+    window.open_path(b.save(tmp_path / "year.pdf"))
+    window.show()
+    QApplication.processEvents()
+    view = window.active_view
+    press(view, "first")
+    key(view, Qt.Key.Key_Tab)
+    assert view.forms.active.name == "year"
+    QTest.keyClicks(view.forms.editor.lineEdit(), typed)
+    assert view.forms.editor.currentText() == typed
+    QTest.keyClick(view.forms.editor.lineEdit(), Qt.Key.Key_Tab)
+    assert field(view, "year").value == typed
+
+
+def test_the_form_opens_up_when_the_document_is_unlocked(qapp, tmp_path, monkeypatch):
+    path = build(
+        tmp_path,
+        encryption=pymupdf.PDF_ENCRYPT_AES_256,
+        owner_pw="own",
+        permissions=pymupdf.PDF_PERM_PRINT,
+    )
+    main = MainWindow()
+    try:
+        main.open_path(path)
+        view = main.active_view
+        press(view, "name")
+        assert view.forms.editor is None
+        monkeypatch.setattr(
+            "pdfapp.main_window.QInputDialog.getText", lambda *a, **k: ("own", True)
+        )
+        assert main._prompt_owner_password(view, "why")
+        press(view, "name")
+        assert view.forms.editor is not None
+        assert view._canvas._field_rects
+    finally:
+        main.close()
+
+
+@pytest.mark.parametrize("name", ["name", "notes"])
+def test_ctrl_delete_in_a_box_deletes_a_word_not_the_page(window, name):
+    window.show()
+    QApplication.processEvents()
+    view = window.active_view
+    view.set_edit_mode(True)
+    write(view, name, "Kiri Example")
+    key(view, Qt.Key.Key_Home)
+    key(view, Qt.Key.Key_Delete, Qt.KeyboardModifier.ControlModifier)
+    assert view.page_count == 2
+    assert view.forms._entry() == "Example"
+
+
+def test_the_undo_command_takes_back_only_the_open_entry(window):
+    view = window.active_view
+    write(view, "name", "First")
+    key(view, Qt.Key.Key_Tab)
+    QTest.keyClicks(view.forms.editor, "12")
+    window._undo_action.trigger()
+    assert (field(view, "name").value, field(view, "qty").value) == ("First", "")
+    window._redo_action.trigger()
+    assert field(view, "qty").value == "12"
+    window._undo_action.trigger()
+    window._undo_action.trigger()
+    assert field(view, "name").value == ""
+
+
+def test_undo_drops_an_entry_the_form_refuses(window):
+    view = window.active_view
+    write(view, "name", "First")
+    key(view, Qt.Key.Key_Tab)
+    QTest.keyClicks(view.forms.editor, "lots")
+    window._undo_action.trigger()
+    assert field(view, "name").value == "First"
+    assert view.forms.editor is None
+
+
+def test_undo_of_a_choice_changed_by_key_leaves_the_box_before_it(window):
+    window.show()
+    QApplication.processEvents()
+    view = window.active_view
+    write(view, "name", "First")
+    key(view, Qt.Key.Key_Return)
+    view.forms.open(field(view, "often"))
+    key(view, Qt.Key.Key_Down)
+    assert view.forms.has_unsaved_entry
+    key(view, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert field(view, "name").value == "First"
+    assert field(view, "often").value == ""
+
+
+def test_extracting_the_page_includes_what_is_being_typed(open_view, tmp_path):
+    view = open_view()
+    write(view, "name", "Kiri")
+    assert view.extract_current_page(tmp_path / "page.pdf")
+    with PdfDocument.open(tmp_path / "page.pdf") as out:
+        assert next(f for f in out.form_fields(0) if f.name == "name").value == "Kiri"
+
+
+def test_closing_stops_once_when_the_last_entry_is_refused(window):
+    view = window.active_view
+    write(view, "qty", "12 boxes")
+    assert not window._confirm_close(view)
+    assert not view.forms.note.isHidden()
+    assert "numbers only" in view.notes[-1]
+    assert window._confirm_close(view)
+
+
+def test_a_save_says_which_entry_it_left_out(window):
+    view = window.active_view
+    write(view, "name", "Kiri")
+    key(view, Qt.Key.Key_Tab)
+    QTest.keyClicks(view.forms.editor, "12 boxes")
+    window.save()
+    assert "numbers only" in window.statusBar().currentMessage()
+    with PdfDocument.open(view.path) as saved:
+        assert next(f for f in saved.form_fields(0) if f.name == "name").value == "Kiri"
+
+
+def test_the_reason_stays_beside_the_box_after_clicking_away(open_view):
+    view = open_view()
+    write(view, "qty", "12 boxes")
+    press(view, "name")
+    assert not view.forms.note.isHidden()
+    press(view, "price")
+    assert view.forms.note.isHidden(), "the next click clears it"
+
+
+def test_delete_on_a_tick_box_leaves_a_comment_alone(open_view):
+    view = open_view()
+    view.document.add_comment(0, (320, 400, 420, 440), "a note", "Kiri")
+    comment = view.document.comments(0)[0]
+    view._selection = ("comment", 0, comment)
+    view.forms.open(field(view, "agree"))
+    key(view, Qt.Key.Key_Delete)
+    view._on_delete_selection()
+    assert view.document.comments(0)
+
+
+def test_find_next_goes_on_from_where_it_was(open_view):
+    view = open_view()
+    view.open_search()
+    view._search_bar._query.setText("PAGE-BODY")
+    view.run_search()
+    assert len(view._search_hits) == 2 and view._search_index == 0
+    write(view, "name", "Kiri")
+    view._step_match(1)
+    assert field(view, "name").value == "Kiri"
+    assert (len(view._search_hits), view._search_index, view.current_page) == (2, 1, 1)
+
+
+def test_a_decimal_comma_box_is_typed_with_a_comma(open_view, tmp_path):
+    b = FormBuilder(pages=1)
+    comma = {k: v.replace("(2, 0,", "(2, 2,") for k, v in NUMBER.items()}
+    b.field(0, (100, 60, 300, 80), "sum", scripts=comma, value="12.345")
+    view = open_view(b.save(tmp_path / "comma.pdf"))
+    press(view, "sum")
+    assert view.forms.editor.text() == "12,345"
+    write(view, "sum", "12,346")
+    key(view, Qt.Key.Key_Return)
+    assert field(view, "sum").value == "12.346"
+
+
+def test_a_picture_with_a_pdf_name_is_refused_and_the_app_carries_on(window, tmp_path, monkeypatch):
+    said = []
+    monkeypatch.setattr("pdfapp.main_window.QMessageBox.critical", lambda *a: said.append(a[-1]))
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 20, 20), False)
+    pix.clear_with(200)
+    (tmp_path / "scan.pdf").write_bytes(pix.tobytes("png"))
+    window.open_path(tmp_path / "scan.pdf")
+    assert window._tabs.count() == 1
+    assert "isn't a PDF file" in said[0]

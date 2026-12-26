@@ -71,6 +71,9 @@ class PdfDocument:
     def open(cls, path: str | Path, password: str | None = None) -> PdfDocument:
         source = Path(path)
         doc = pymupdf.open(source)
+        if not doc.is_pdf:  # MuPDF also opens pictures and text files
+            doc.close()
+            raise ValueError(f"“{source.name}” isn't a PDF file.")
         wrapper = cls(doc, source=source)
         # Authenticate for ANY encrypted flavour — owner-only files have
         # needs_pass False (auto-auth) but the supplied password must still

@@ -150,8 +150,9 @@ def render_onto(
     if not options.print_comments:
         hidden_for_print = doc.set_comments_hidden(True)
     # Likewise a form's "do not print" boxes, such as its reset button.
-    hidden_fields = doc.prepare_form_for_print()
+    hidden_fields: dict = {}
     try:
+        hidden_fields = doc.prepare_form_for_print()
         dpi = printer.resolution()
         for i in range(doc.page_count):
             page_w_pt, page_h_pt = doc.page_size(i)
@@ -181,9 +182,11 @@ def render_onto(
             # img goes out of scope each iteration -> peak memory ~ one page.
     finally:
         painter.end()
-        doc.restore_form_after_print(hidden_fields)
-        if hidden_for_print:
-            doc.set_comments_hidden(False)
+        try:
+            doc.restore_form_after_print(hidden_fields)
+        finally:
+            if hidden_for_print:
+                doc.set_comments_hidden(False)
 
 
 def _render_page(

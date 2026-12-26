@@ -63,6 +63,7 @@ XFA_REASON = (
     "Open it in Adobe Acrobat instead."
 )
 READ_ONLY_REASON = "This box is read-only, so it can't be changed."
+INLINE_REASON = "This box is stored in an unusual way that this app can't fill in."
 
 
 class FormError(ValueError):
@@ -115,10 +116,17 @@ class FormField:
     font_size: float = 0.0
     rotation: int = 0
     entry: str = ""  # "number" | "percent" | "date" | "time" | "" (from its scripts)
+    decimal_comma: bool = False  # the form writes 1.234,56 (stored as 1234.56)
 
     @property
     def fillable(self) -> bool:
-        return self.kind in FILLABLE and not self.read_only and self.visible
+        return self.kind in FILLABLE and not self.read_only and self.visible and bool(self.xref)
+
+    @property
+    def typed_value(self) -> str:
+        """The value as a person types it. A dot in a decimal-comma box would
+        be read back as a separator between thousands."""
+        return self.value.replace(".", ",") if self.decimal_comma else self.value
 
 
 @dataclass(frozen=True)
@@ -150,7 +158,7 @@ class ButtonAction:
 # 59.849999999999997, and recolour every number black. The sums follow Adobe's
 # (and PDF.js's) rules: anything that is not a number counts as zero, a group
 # name stands for all its fields, and results are rounded to 6 decimals.
-# "@KIDS@" becomes a table of group name -> field names.
+# "@KIDS@" becomes a table of group name -> field names, "@SAMPLE@" any field.
 # --------------------------------------------------------------------------
 _SCRIPT = r"""
 var pdfed_kids = @KIDS@;
@@ -160,10 +168,62 @@ function pdfed_wrap(original) {
         return original.apply(this, arguments);
     };
 }
+/* "26122026" was read as 2 January 2026 when the form asks for d/m/yyyy. */
+function pdfed_date(original) {
+    return function (format) {
+        var wanted = typeof format == 'number' ? AFDate_oldFormats[format] : String(format);
+        if (event.willCommit && /[^a-z]/i.test(wanted)
+                && /^\s*\d+\s*$/.test(AFMergeChange(event))) {
+            event.rc = false;
+            return;
+        }
+        return original.apply(this, arguments);
+    };
+}
+/* MuPDF writes the year 2005 as "5" where the form asks for "yy". */
+var pdfed_printd = util.printd;
+util.printd = function (format, date) {
+    if (typeof format == 'string' && date && date.getFullYear)
+        format = format.replace(/(^|[^y\\])yy(?!y)/g, function (all, before) {
+            return before + ('0' + date.getFullYear() % 100).slice(-2);
+        });
+    return pdfed_printd.call(util, format, date);
+};
+/* MuPDF refuses every time from 1:00 pm on, so it is given the 24-hour time. */
+var pdfed_time = AFParseTime;
+AFParseTime = function (string, date) {
+    var text = String(string).replace(/(\d{1,2})(:\d+(?::\d+)?)\s*([ap])\.?m\.?/i,
+        function (all, hour, rest, half) {
+            hour = Number(hour);
+            if (hour <= 12) hour = hour % 12 + (half.toLowerCase() == 'p' ? 12 : 0);
+            return hour + rest;
+        });
+    return pdfed_time(text, date);
+};
+/* A box for a year alone refuses every year. */
+var pdfed_parse = AFParseDateEx;
+AFParseDateEx = function (string, format) {
+    if (format == 'yyyy' && /^\s*\d{4}\s*$/.test(string)) return new Date(Number(string), 0, 1);
+    return pdfed_parse(string, format);
+};
+/* Standard parts of a field that MuPDF lacks. */
+(function (sample) {
+    if (!sample) return;
+    var field = Object.getPrototypeOf(sample);
+    Object.defineProperty(field, 'valueAsString', {
+        get: function () { return String(this.value); }
+    });
+    field.isBoxChecked = function () { return this.value != 'Off' && this.value !== ''; };
+    field.getArray = function () {
+        var names = pdfed_kids[this.name] || [this.name], found = [], i;
+        for (i = 0; i < names.length; i++) found.push(getField(names[i]));
+        return found;
+    };
+})(@SAMPLE@);
 AFNumber_Keystroke = pdfed_wrap(AFNumber_Keystroke);
 AFPercent_Keystroke = pdfed_wrap(AFPercent_Keystroke);
-AFDate_KeystrokeEx = pdfed_wrap(AFDate_KeystrokeEx);
-AFDate_Keystroke = pdfed_wrap(AFDate_Keystroke);
+AFDate_KeystrokeEx = pdfed_wrap(pdfed_date(AFDate_KeystrokeEx));
+AFDate_Keystroke = pdfed_wrap(pdfed_date(AFDate_Keystroke));
 AFTime_Keystroke = pdfed_wrap(AFTime_Keystroke);
 AFTime_KeystrokeEx = AFTime_Keystroke;
 AFSpecial_Keystroke = pdfed_wrap(AFSpecial_Keystroke);
@@ -186,7 +246,10 @@ AFMakeNumber = function (string) {
     if (typeof string == 'number') return isFinite(string) ? string : null;
     if (typeof string != 'string') return null;
     var text = string.replace(/^\s+|\s+$/g, '');
-    if (/^[+-]?\d{1,3}(,\d{3})+(\.\d*)?$/.test(text)) text = text.replace(/,/g, '');
+    /* "$ 1,234.50" and "NZD 2 000" are read as people mean them, not as 1.2345. */
+    var pattern = /^[^\d.()-]*(-?)[^\d.()-]*([1-9]\d{0,2}(?:[, \u00a0]\d{3})+(?:\.\d*)?)\D*$/;
+    var grouped = pattern.exec(text);
+    if (grouped) text = grouped[1] + grouped[2].replace(/[, \u00a0]/g, '');
     if (/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(text)) return Number(text);
     var nums = AFExtractNums(text);
     if (!nums) return null;
@@ -280,6 +343,8 @@ def _items(array) -> list:
 
 
 def _acroform(doc: pymupdf.Document):
+    if not doc.is_pdf:  # asking a picture for its form ends the whole program
+        return _mupdf.PdfObj()
     return _mupdf.pdf_dict_getp(_mupdf.pdf_trailer(_pdf(doc)), "Root/AcroForm")
 
 
@@ -358,6 +423,16 @@ def _selection(obj, choices: tuple[Choice, ...]) -> tuple[int, ...]:
     return tuple(sorted(set(picked)))
 
 
+def _style(obj) -> str:
+    """The text style (``DA``) of a field: its own, a parent's or the form's."""
+    own = _text(_inherited(obj, "DA"))
+    if own:
+        return own
+    pdf = _mupdf.pdf_get_bound_document(obj)
+    shared = _text(_mupdf.pdf_dict_getp(_mupdf.pdf_trailer(pdf), "Root/AcroForm/DA"))
+    return shared or "/Helv 0 Tf 0 g"
+
+
 def _on_state(obj) -> str:
     return _mupdf.pdf_to_name(_mupdf.pdf_button_field_on_state(obj))
 
@@ -397,7 +472,7 @@ def _describe(page: pymupdf.Page, widget) -> FormField:
     annot_flags = _mupdf.pdf_dict_get_int(obj, pymupdf.PDF_NAME("F"))
     choices = _choices(obj) if kind in (COMBO, LIST) else ()
     rect = pymupdf.Rect(_mupdf.pdf_bound_widget(widget)) * page.derotation_matrix
-    size = re.search(r"([\d.]+)\s+Tf", _text(_inherited(obj, "DA")))
+    entry = _entry_kind(obj) if kind in (TEXT, COMBO) else ""
     return FormField(
         page_index=page.number,
         xref=_mupdf.pdf_to_num(obj),
@@ -420,9 +495,10 @@ def _describe(page: pymupdf.Page, widget) -> FormField:
         prints=bool(annot_flags & _F_PRINT) and not annot_flags & _F_HIDDEN,
         signed=kind == SIGNATURE and bool(_inherited(obj, "V").m_internal),
         align=("left", "center", "right")[_mupdf.pdf_to_int(_inherited(obj, "Q")) % 3],
-        font_size=float(size.group(1)) if size else 0.0,
+        font_size=_font_size(obj),
         rotation=_mupdf.pdf_to_int(_get(_get(obj, "MK"), "R")) % 360,
-        entry=_entry_kind(obj) if kind in (TEXT, COMBO) else "",
+        entry=entry,
+        decimal_comma=entry in ("number", "percent") and _number_style(obj)[0] in (2, 3),
     )
 
 
@@ -492,7 +568,9 @@ class _Session:
         self.widgets: dict[int, tuple[int, object]] = {}
         for n, page in self.pages.items():
             for widget in _iter_widgets(page):
-                self.widgets[_mupdf.pdf_to_num(_mupdf.pdf_annot_obj(widget))] = (n, widget)
+                xref = _mupdf.pdf_to_num(_mupdf.pdf_annot_obj(widget))
+                if xref:  # a box stored inside the page has no number to go by
+                    self.widgets[xref] = (n, widget)
         self.nodes = self._collect_nodes()
         self.before = self._capture()
         self.too_long: dict[int, bool] = {}
@@ -553,7 +631,10 @@ class _Session:
         if _mupdf.pdf_js_supported(self.pdf):
             return
         _mupdf.pdf_enable_js(self.pdf)
-        self.run(_SCRIPT.replace("@KIDS@", json.dumps(self._groups())))
+        names = [name for obj in self.nodes.values() if (name := _full_name(obj))]
+        sample = f"getField({json.dumps(names[0])})" if names else "null"
+        script = _SCRIPT.replace("@SAMPLE@", sample)
+        self.run(script.replace("@KIDS@", json.dumps(self._groups())))
         # The document's own start-up scripts have now run. They may define
         # functions the fields need, but they must not overwrite an answer.
         self.rollback()
@@ -578,13 +659,34 @@ class _Session:
         """``pdf_calculate_form``, one field at a time, so that a result that is
         not a number is blanked BEFORE the next total reads it."""
         for obj in _items(_get(_acroform(self.doc), "CO")):
-            _mupdf.pdf_field_event_calculate(self.pdf, obj)
+            worked = self._calculate_one(obj)
+            if not worked and _mupdf.pdf_field_flags(obj) & _READ_ONLY and _stored(obj):
+                # Its old figure belongs to the old entries. A box people can
+                # type in keeps what they typed.
+                _mupdf.pdf_dict_puts(_head(obj), "V", _mupdf.pdf_new_text_string(""))
             self._blank_if_broken(obj)
         # A script can also write to a field that has no calculation of its own.
         for xref, obj in self.nodes.items():
             if xref != self.typed and self._differs(xref, ("V",)):
                 self._blank_if_broken(obj)
         self.pdf.m_internal.recalculate = 0
+
+    def _calculate_one(self, obj) -> bool:
+        """Work out one total. False when its script failed, which MuPDF does
+        not report: the script is given a last line that leaves a mark."""
+        action = _mupdf.pdf_dict_getp_inheritable(obj, "AA/C")
+        original = _get(action, "JS")
+        if not original.m_internal:
+            return True
+        code = _mupdf.pdf_load_stream_or_string_as_utf8(original)
+        self.run("var pdfed_done = false;")
+        marked = _mupdf.pdf_new_text_string(code + "\n;pdfed_done = true;")
+        _mupdf.pdf_dict_puts(action, "JS", marked)
+        try:
+            _mupdf.pdf_field_event_calculate(self.pdf, obj)
+        finally:
+            _mupdf.pdf_dict_puts(action, "JS", original)
+        return "true" in self.run("pdfed_done")
 
     def _blank_if_broken(self, obj) -> None:
         value = _get(obj, "V")
@@ -711,8 +813,7 @@ class _Session:
             wanted = _fit(obj, kind, shown)[0]
         else:
             return swaps
-        appearance = _text(_inherited(obj, "DA"))
-        sized = _SIZE_IN_DA.sub(lambda m: f"{m.group(1)}{wanted:g}{m.group(3)}", appearance, 1)
+        sized = _SIZE_IN_DA.sub(lambda m: f"{m.group(1)}{wanted:g}{m.group(3)}", _style(obj), 1)
         swaps.append(("DA", _mupdf.pdf_new_text_string(sized)))
         return swaps
 
@@ -729,8 +830,8 @@ _SIZE_IN_DA = re.compile(r"(/\S+\s+)(-?[\d.]+)(\s+Tf)")
 
 def _font_size(obj) -> float:
     """The size a field asks for; 0 means automatic."""
-    found = _SIZE_IN_DA.search(_text(_inherited(obj, "DA")))
-    return float(found.group(2)) if found else 0.0
+    found = _SIZE_IN_DA.search(_style(obj))
+    return abs(float(found.group(2))) if found else 0.0
 
 
 def _inside(obj) -> tuple[float, float]:
@@ -760,7 +861,7 @@ def _fit(obj, kind: str, text: str) -> tuple[float, bool]:
     """
     width, height = _inside(obj)
     size = _font_size(obj)
-    found = _SIZE_IN_DA.search(_text(_inherited(obj, "DA")))
+    found = _SIZE_IN_DA.search(_style(obj))
     font = pymupdf.Font(_measuring_font(found.group(1).strip("/ ") if found else ""))
     flags = _mupdf.pdf_field_flags(obj)
     if kind == TEXT and flags & _TX_MULTILINE:
@@ -814,6 +915,13 @@ def _has_widgets(doc: pymupdf.Document, n: int) -> bool:
     return any(kind == pymupdf.PDF_ANNOT_WIDGET for _, kind, *_ in doc.page_annot_xrefs(n))
 
 
+def box_rects(doc: pymupdf.Document, n: int) -> list[tuple]:
+    """Where page ``n`` has form boxes that text must not be printed over."""
+    if not _has_widgets(doc, n):
+        return []
+    return [f.bbox for f in fields_on_page(doc, n) if f.visible]
+
+
 def empty_signature_rects(doc: pymupdf.Document, n: int) -> list[tuple]:
     """Where page ``n`` has a signature box nobody has signed."""
     if not _has_widgets(doc, n):
@@ -862,6 +970,8 @@ def fill(
     reason = lock_reason(doc)
     if reason:
         raise FieldLocked(reason)
+    if not xref:
+        raise FieldLocked(INLINE_REASON)
     target = find_field(doc, n, xref)
     if target.kind == BUTTON:
         raise FieldLocked("That is a button, not a box that can be filled in.")
@@ -884,6 +994,8 @@ def _change(doc: pymupdf.Document, target: FormField, store) -> FillResult:
     _, widget = session.widgets[target.xref]
     obj = session.nodes[target.xref]
     try:
+        if target.kind in (TEXT, COMBO, LIST):
+            _drop_copies(_head(obj))
         store(session, widget, obj)
         session.calculate()
     except BaseException:
@@ -910,7 +1022,8 @@ def _fill_text(doc: pymupdf.Document, target: FormField, raw: str) -> FillResult
         )
     if flags & _TX_FILE:
         raise FieldLocked("This box attaches a file, which this app doesn't support.")
-    text = _tidy_entry(session_obj, target.entry, text)
+    if text != target.value:
+        text = _tidy_entry(session_obj, target.entry, text)
     if target.max_length and len(text) > target.max_length:
         raise EntryRefused(f"This box holds {_count(target.max_length, 'character')} at most.")
     if text == target.value:
@@ -967,6 +1080,16 @@ def _kids(obj) -> list:
     return [leaf for kid in kids for leaf in _kids(kid)] if kids else [obj]
 
 
+def _drop_copies(obj) -> None:
+    """Only the named field holds the value. A box with a copy of its own would
+    go on showing the old one."""
+    for kid in _items(_get(obj, "Kids")):
+        if not _get(kid, "T").m_internal:
+            if _get(obj, "V").m_internal:
+                _mupdf.pdf_dict_dels(kid, "V")
+            _drop_copies(kid)
+
+
 def _button_script(obj) -> str:
     """JavaScript a tick box or radio button runs when clicked, or ""."""
     action = _get(obj, "A")
@@ -990,7 +1113,7 @@ def _fill_combo(doc: pymupdf.Document, target: FormField, value) -> FillResult:
             index, text = matches[0], target.choices[matches[0]].value
         elif text and not target.editable:
             raise EntryRefused("That isn't one of the choices in this list.")
-        elif text:
+        elif text and text != target.value:
             text = _tidy_entry(_raw_object(doc, target), target.entry, text)
     if text == target.value and target.selected == (() if index is None else (index,)):
         return FillResult(False, (), text)
@@ -1048,8 +1171,7 @@ def _scroll_to(obj, chosen: tuple[int, ...]) -> None:
     if not chosen:
         return
     rect = _mupdf.pdf_to_rect(_get(obj, "Rect"))
-    size = re.search(r"([\d.]+)\s+Tf", _text(_inherited(obj, "DA")))
-    row = (float(size.group(1)) if size else 0.0) or _LARGEST_AUTO
+    row = _font_size(obj) or _LARGEST_AUTO
     rows = max(1, int((abs(rect.y1 - rect.y0) - 4) / (row * _LINE_HEIGHT)))
     top = _mupdf.pdf_to_int(_get(obj, "TI"))
     if not top <= chosen[0] < top + rows:
@@ -1087,26 +1209,32 @@ def _clean_text(text: str, multiline: bool) -> str:
 
 
 _GROUPED = {
-    ",": re.compile(r"[+-]?\d{1,3}(,\d{3})+(\.\d*)?"),
-    ".": re.compile(r"[+-]?\d{1,3}(\.\d{3})+(,\d*)?"),
+    ",": re.compile(r"[+-]?[1-9]\d{0,2}(,\d{3})+(\.\d*)?"),
+    ".": re.compile(r"[+-]?[1-9]\d{0,2}(\.\d{3})+(,\d*)?"),
 }
 _PLAIN_NUMBER = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)")
 _COMMA_NUMBER = re.compile(r"[+-]?(\d+[.,]?\d*|[.,]\d+)")
 
 
-def _tidy_entry(obj, entry: str, text: str) -> str:
-    """Accept a number the way people type it: "$1,234.50" is stored as 1234.50.
-    MuPDF refuses the comma, and a stored comma would spoil the totals."""
-    if entry not in ("number", "percent"):
-        return text
-    if not text.strip():
-        return ""
+def _number_style(obj) -> tuple[int, str]:
+    """(separator style, currency) of a number box; styles 2 and 3 write
+    1.234,56 and 1234,56."""
     call = re.search(
         r"AF(?:Number|Percent)_\w+\s*\(\s*\d+\s*,\s*(\d)(?:[^)]*?[\"']([^\"']*)[\"'])?",
         _strip_comments(_action_script(obj, "K") or _action_script(obj, "F")),
     )
-    style = int(call.group(1)) if call else 0
-    currency = (call.group(2) or "").strip() if call else ""
+    return (int(call.group(1)), (call.group(2) or "").strip()) if call else (0, "")
+
+
+def _tidy_entry(obj, entry: str, text: str) -> str:
+    """Accept a number the way people type it: "$1,234.50" is stored as 1234.50.
+    MuPDF refuses the comma, and a stored comma would spoil the totals. A
+    decimal comma is stored as a dot for the same reason."""
+    if entry not in ("number", "percent"):
+        return text
+    if not text.strip():
+        return ""
+    style, currency = _number_style(obj)
     number = re.sub(r"[\s\u00a0\u202f$€£]", "", text)
     if currency:
         number = number.replace(currency, "")
@@ -1118,9 +1246,10 @@ def _tidy_entry(obj, entry: str, text: str) -> str:
     pattern = _COMMA_NUMBER if separator == "." else _PLAIN_NUMBER
     if not pattern.fullmatch(number):
         raise EntryRefused("This box takes numbers only.")
+    number = number.replace(",", ".")
     if is_percent:
         try:
-            number = format(Decimal(number.replace(",", ".")) / 100, "f")
+            number = format(Decimal(number) / 100, "f")
         except InvalidOperation as exc:  # pragma: no cover - the pattern rules it out
             raise EntryRefused("This box takes numbers only.") from exc
     return number
@@ -1431,10 +1560,12 @@ def prepare_for_print(doc: pymupdf.Document) -> dict[int, int | None]:
     Empty signature boxes are hidden too, for the tag MuPDF draws in them.
 
     Returns their original flags for :func:`restore_after_print`, which MUST be
-    called afterwards. Nothing is redrawn; drawing reads the flags live.
+    called afterwards. A box stored inside its page is left alone: it has no
+    number to find it by again, so it would stay hidden. Nothing is redrawn;
+    drawing reads the flags live.
     """
     changed: dict[int, int | None] = {}
-    for n in range(doc.page_count):
+    for n in range(doc.page_count if doc.is_pdf else 0):
         if not _has_widgets(doc, n):
             continue
         page = doc[n]
@@ -1445,8 +1576,9 @@ def prepare_for_print(doc: pymupdf.Document) -> dict[int, int | None]:
             wanted = flags & ~_F_NO_VIEW if flags & _F_PRINT else flags | _F_HIDDEN
             if _text(_inherited(obj, "FT")) == "Sig" and not _inherited(obj, "V").m_internal:
                 wanted = flags | _F_HIDDEN  # MuPDF's own "SIGN" tag, not the form's
-            if wanted != flags:
-                changed[_mupdf.pdf_to_num(obj)] = flags if stored.m_internal else None
+            xref = _mupdf.pdf_to_num(obj)
+            if wanted != flags and xref:
+                changed[xref] = flags if stored.m_internal else None
                 _put_flags(obj, wanted)
     return changed
 

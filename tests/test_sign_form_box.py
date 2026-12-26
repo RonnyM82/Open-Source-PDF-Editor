@@ -165,6 +165,23 @@ def test_a_second_person_signs_the_next_box(window, tmp_path, signer, monkeypatc
     assert all(c.intact and c.valid and not c.tampered for c in checks)
 
 
+def test_a_second_signature_is_refused_if_it_breaks_the_first(window, tmp_path, signer):
+    """The first signer's box can lock the whole form, the other box included."""
+    b = fb.FormBuilder(pages=1)
+    lock = "/Lock<</Type/SigFieldLock/Action/All>>"
+    b.field(0, (100, 400, 300, 450), "first", ft="Sig", extra=lock)
+    b.field(0, (100, 470, 300, 520), "second", ft="Sig")
+    window.open_path(b.save(tmp_path / "form.pdf"))
+    one, two = tmp_path / "one.pdf", tmp_path / "two.pdf"
+    assert window._execute_signing(window.active_view, one, signer, field_name="first")
+    view = window.active_view
+    assert window._execute_signing(view, two, signer, field_name="second") is None
+    assert not two.exists()
+    assert "would break" in window.statusBar().currentMessage()
+    (check,) = _checks(one)
+    assert check.intact and check.valid
+
+
 @pytest.mark.skipif(not TAX.exists(), reason="sample form not present")
 @pytest.mark.parametrize("image", [False, True])
 def test_signing_the_filled_tax_form(tmp_path, signer, sample_png, image):

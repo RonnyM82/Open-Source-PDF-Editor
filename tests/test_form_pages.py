@@ -14,6 +14,7 @@ from pathlib import Path
 import pymupdf
 import pytest
 
+import form_builder as fb
 from pdfcore import pages, signing
 from pdfcore.document import PdfDocument
 
@@ -383,3 +384,40 @@ def test_real_forms_survive_every_command(real_form_pdf, tmp_path):
     check(out, [1, 0])
     check(saved, range(n))
     check(moved, list(reversed(range(n))))
+
+
+# --- text around form boxes --------------------------------------------------
+def _text_and_box(tmp_path, value=None):
+    b = fb.FormBuilder(1)
+    page = b.doc[0]
+    page.insert_text((72, 200), "A paragraph of two lines that sits", fontsize=11)
+    page.insert_text((72, 214), "right above a box to fill in.", fontsize=11)
+    page.insert_text((320, 226), "Signature of applicant", fontsize=11)
+    b.field(0, (72, 218, 300, 236), "a", value=value)
+    b.field(0, (310, 210, 500, 240), "sig", ft="Sig")
+    return b.save(tmp_path / "around.pdf")
+
+
+@pytest.mark.parametrize("value", [None, "FILLED VALUE"])
+def test_a_growing_paragraph_stops_at_a_form_box(tmp_path, value):
+    with PdfDocument.open(_text_and_box(tmp_path, value=value)) as doc:
+        para = next(p for p in doc.paragraphs(0) if "two lines" in p.text)
+        with pytest.raises(ValueError, match="form box"):
+            doc.replace_paragraph(0, para, para.text + " and now says quite a lot more" * 3)
+        assert "quite a lot" not in doc._doc[0].get_text()
+
+
+def test_the_room_beside_a_text_box_ends_at_a_form_box(tmp_path):
+    b = fb.FormBuilder(1)
+    b.doc[0].insert_text((72, 200), "Label", fontsize=11)
+    b.field(0, (200, 188, 300, 206), "a")
+    with PdfDocument.open(b.save(tmp_path / "beside.pdf")) as doc:
+        para = next(p for p in doc.paragraphs(0) if p.text == "Label")
+        assert doc.available_wrap_width(0, para) == pytest.approx(200 - 72 - 4, abs=1)
+
+
+def test_words_printed_inside_a_signature_box_can_be_found(tmp_path):
+    with PdfDocument.open(_text_and_box(tmp_path)) as doc:
+        text = doc.page_text(0).text
+        assert "Signature of applicant" in text
+        assert "SIGN" not in text.split()

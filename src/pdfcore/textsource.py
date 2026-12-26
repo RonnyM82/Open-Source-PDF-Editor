@@ -93,20 +93,14 @@ def page_words(
         Word(text=row[4], bbox=(row[0], row[1], row[2], row[3]))
         for row in doc[page_index].get_text("words")
     ]
-    rects = forms.empty_signature_rects(doc, page_index)
-    if not include_comments:
-        rects = [*rects, *comments_module.comment_rects(doc, page_index)]
-    if not rects:
-        return words
-    return [
-        w
-        for w in words
-        if not any(
-            r[0] <= (w.bbox[0] + w.bbox[2]) / 2 <= r[2]
-            and r[1] <= (w.bbox[1] + w.bbox[3]) / 2 <= r[3]
-            for r in rects
-        )
-    ]
+
+    def inside(w: Word, rects: list) -> bool:
+        x, y = (w.bbox[0] + w.bbox[2]) / 2, (w.bbox[1] + w.bbox[3]) / 2
+        return any(r[0] <= x <= r[2] and r[1] <= y <= r[3] for r in rects)
+
+    tags = forms.empty_signature_rects(doc, page_index)
+    notes = [] if include_comments else comments_module.comment_rects(doc, page_index)
+    return [w for w in words if not inside(w, notes) and not (w.text == "SIGN" and inside(w, tags))]
 
 
 def has_text_layer(doc: pymupdf.Document, page_index: int) -> bool:

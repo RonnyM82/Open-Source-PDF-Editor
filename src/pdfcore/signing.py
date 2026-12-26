@@ -327,6 +327,8 @@ def has_signatures(doc: pymupdf.Document) -> bool:
     those as "already signed" refused signing on plain templates
     (adversarial-review finding).
     """
+    if not doc.is_pdf:
+        return False
     # MuPDF's own widget list, not page.widgets(): that one costs a second per
     # answer on a 700-field form, and this is asked before every form entry.
     mupdf = pymupdf.mupdf

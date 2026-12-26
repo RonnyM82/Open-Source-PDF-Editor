@@ -364,9 +364,14 @@ class MainWindow(QMainWindow):
 
         self._undo_action = self._undo_group.createUndoAction(self, "&Undo")
         self._undo_action.setShortcut(QKeySequence.StandardKey.Undo)
+        # The group's own undo would skip a form entry still being typed.
+        self._undo_action.triggered.disconnect()
+        self._undo_action.triggered.connect(self.undo)
 
         self._redo_action = self._undo_group.createRedoAction(self, "&Redo")
         self._redo_action.setShortcuts([QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")])
+        self._redo_action.triggered.disconnect()
+        self._redo_action.triggered.connect(self.redo)
 
         self._rotate_cw_action = QAction("Rotate &clockwise", self)
         self._rotate_cw_action.setShortcut("Ctrl+R")
@@ -1668,7 +1673,9 @@ class MainWindow(QMainWindow):
 
     def _confirm_close(self, view: DocumentView) -> bool:
         """Ask about unsaved changes. Returns False only if the user cancels."""
-        view.commit_open_editor()  # or what is being typed would go unasked
+        if not view.commit_open_editor():  # or it would go without a word
+            self._tabs.setCurrentWidget(view)
+            return False  # its form says why, beside the box
         if not view.dirty:
             return True
         answer = QMessageBox.question(
@@ -1703,6 +1710,14 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Wrong password", "That password did not work. Try again.")
 
     # --- delegations to the active view ---------------------------------
+    def undo(self) -> None:
+        if (v := self.active_view) is not None:
+            v.undo()
+
+    def redo(self) -> None:
+        if (v := self.active_view) is not None:
+            v.redo()
+
     def go_to_page(self, index: int) -> None:
         if (v := self.active_view) is not None:
             v.go_to_page(index)
@@ -1972,7 +1987,8 @@ class MainWindow(QMainWindow):
         form's own box to sign in. Offscreen tests drive
         ``_execute_signing`` directly — the modal dialogs would block them.
         """
-        view.commit_open_editor()
+        if not view.commit_open_editor():
+            return  # never sign without what was typed last
         if not self.isVisible():
             return
         if view.document.is_protected:
@@ -2100,6 +2116,17 @@ class MainWindow(QMainWindow):
                     rect=rect,
                     image_path=image_path,
                 )
+                # A signer can lock the whole document, and then even adding
+                # a signature breaks theirs.
+                after = {
+                    c.field_name: c.intact and c.valid
+                    for c in signing.verify_pdf_signatures(result.pdf_bytes)
+                }
+                if not all(after.get(c.field_name) for c in checks):
+                    raise ValueError(
+                        "an earlier signature locks this document, so adding "
+                        "another would break it. Nothing was saved"
+                    )
                 out_path.write_bytes(result.pdf_bytes)
             elif already_signed:
                 raise ValueError(
@@ -2518,6 +2545,8 @@ class MainWindow(QMainWindow):
             if not ok:
                 return False
             if view.document.unlock(pw):
+                view.forms.changed()  # it may be filled in now
+                view.forms.refresh()
                 self._sync_chrome()  # restrictions just lifted live
                 return True
             QMessageBox.warning(
@@ -2603,10 +2632,15 @@ class MainWindow(QMainWindow):
             return
         self._strip_signatures_step(view)
         if view.save():
-            self.statusBar().showMessage(f"Saved {view.path}")
+            self._say_saved(view, view.path)
             # The banner must stop vouching for signatures the save removed
             # (banner only: the user just answered the save dialog).
             self._announce_signatures(view, dialog=False)
+
+    def _say_saved(self, view: DocumentView, where) -> None:
+        refusal = view.forms.refusal
+        without = f" without the last form entry. {refusal}" if refusal else ""
+        self.statusBar().showMessage(f"Saved {where}{without}")
 
     def save_as(self, confirmed: bool = False) -> None:
         view = self.active_view
@@ -2627,14 +2661,15 @@ class MainWindow(QMainWindow):
             return
         self._strip_signatures_step(view)
         if view.save_as_path(Path(out_str)):
-            self.statusBar().showMessage(f"Saved {out_str}")
+            self._say_saved(view, out_str)
             self._announce_signatures(view, dialog=False)
 
     def print_current(self) -> None:
         view = self.active_view
         if view is None:
             return
-        view.commit_open_editor()
+        if not view.commit_open_editor():
+            return  # never print without what was typed last
         dialog = PrintDialog(self._print_options, self)
         dialog.previewRequested.connect(lambda: show_preview(self, view.document, dialog.options()))
         if dialog.exec() == QDialog.DialogCode.Accepted:
@@ -2759,7 +2794,8 @@ class MainWindow(QMainWindow):
         # Undo/redo follow the stack in EITHER mode: annotations now mutate in
         # Markup mode, so a restore must be reachable there too (undo is
         # document-wide — it may also reverse an earlier content edit).
-        self._undo_action.setEnabled(view is not None and view.undo_stack.canUndo())
+        typing = view is not None and view.forms.has_unsaved_entry
+        self._undo_action.setEnabled(typing or (has and view.undo_stack.canUndo()))
         self._redo_action.setEnabled(view is not None and view.undo_stack.canRedo())
         # Edit mode is meaningful when the document permits ANY content or page
         # change; a fully restricted doc DISABLES the button with a reason (a
