@@ -526,7 +526,10 @@ def test_text_edit_under_comment_keeps_its_words_off_the_page(tmp_path, op, kind
     out = tmp_path / "out.pdf"
     with PdfDocument.open(src) as doc:
         span = next(s for s in doc.text_spans(0) if s.text == VICTIM)
-        para = doc.paragraph_at(0, 105.0, 297.0)
+        # The bystander is an inserted box of its own. Set this close, the two
+        # lines are otherwise one paragraph (and were, with no comment there).
+        own_box = ((190.0, 290.0, 260.0, 307.0), "bystander")
+        para = doc.paragraph_at(0, 105.0, 297.0, boundaries=[own_box])
         assert para is not None and para.text == VICTIM
         if op == "delete":
             doc.replace_text(0, span, "")
