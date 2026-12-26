@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pymupdf
 
-from pdfcore import redaction
+from pdfcore import glyphs, redaction
 from pdfcore.lists import (
     ListMarker,
     is_bullet_only,
@@ -179,7 +179,7 @@ def _style_label(style: TextStyle) -> str:
 def _style_text_width(style: TextStyle, text: str) -> float:
     size = _effective_size(style)
     if style.fontfile is None:
-        return pymupdf.get_text_length(text, fontname=style.code, fontsize=size)
+        return glyphs.width(style.code, text, size)
     return pymupdf.Font(fontfile=style.fontfile).text_length(text, fontsize=size)
 
 
@@ -461,6 +461,45 @@ _BASELINE_DIR = {0: (1.0, 0.0), 90: (0.0, -1.0), 180: (-1.0, 0.0), 270: (0.0, 1.
 _DESCENDER_DIR = {0: (0.0, 1.0), 90: (1.0, 0.0), 180: (0.0, -1.0), 270: (-1.0, 0.0)}
 
 
+def _place_text(
+    page: pymupdf.Page,
+    origin: tuple[float, float],
+    text: str,
+    style: TextStyle,
+    rotation: int = 0,
+) -> None:
+    """Write ``text`` at a baseline point. The ONE caller of ``insert_text``:
+    called directly, that swaps characters such as a dash or a macron for a dot
+    (see :mod:`pdfcore.glyphs`)."""
+    bx, by = _BASELINE_DIR[rotation]
+    x, y = origin
+    for piece, piece_style in _font_pieces(text, style):
+        plain = piece_style.fontfile is None and glyphs.is_text_font(piece_style.code)
+        # A list, because a bare string is split at U+0085, the code for "…".
+        rc = page.insert_text(
+            (x, y),
+            [glyphs.win_ansi(piece)] if plain else piece,
+            fontsize=piece_style.size,
+            color=srgb_to_rgb(piece_style.color),
+            rotate=rotation,
+            **_font_kwargs(piece_style),
+        )
+        if rc < 1:
+            raise ValueError(f"could not place text fragment {piece!r}")
+        advance = _style_text_width(piece_style, piece)
+        x, y = x + advance * bx, y + advance * by
+
+
+def _font_pieces(text: str, style: TextStyle) -> list[tuple[str, TextStyle]]:
+    """``text`` split into pieces that each have one font able to write them."""
+    if style.fontfile is not None:
+        return [(text, style)]
+    return [
+        (piece, replace(style, fontfile=path) if path else style)
+        for piece, path in glyphs.split_by_font(text, style.code)
+    ]
+
+
 def _insert_line(
     page: pymupdf.Page,
     origin_x: float,
@@ -474,16 +513,13 @@ def _insert_line(
         if not frag.text:
             continue
         shift = _baseline_shift(frag.style)
-        rc = page.insert_text(
+        _place_text(
+            page,
             (origin_x + frag.x * bx + shift * dx, baseline_y + frag.x * by + shift * dy),
             frag.text,
-            fontsize=_effective_size(frag.style),
-            color=srgb_to_rgb(frag.style.color),
-            rotate=rotation,
-            **_font_kwargs(frag.style),
+            replace(frag.style, size=_effective_size(frag.style), script=SCRIPT_NORMAL),
+            rotation,
         )
-        if rc < 1:
-            raise ValueError(f"could not place text fragment {frag.text!r}")
         if frag.text.strip():
             start = frag.x
             end = frag.x + frag.width
@@ -1505,16 +1541,13 @@ def _repair_foreign_spans(
 
     for fs in reinsert_whole + rebuild:
         try:
-            rc = page.insert_text(
+            _place_text(
+                page,
                 fs.origin,
                 fs.text,
-                fontname=fs.code or "helv",
-                fontsize=fs.size,
-                color=srgb_to_rgb(fs.color),
-                rotate=fs.rotation or 0,
+                TextStyle(code=fs.code or "helv", size=fs.size, color=fs.color),
+                fs.rotation or 0,
             )
-            if rc < 1:
-                raise ValueError("nothing inserted")
         except Exception:
             per_glyph.extend(fs.glyphs)  # degrade to glyph restore, lose nothing
 
@@ -1524,13 +1557,12 @@ def _repair_foreign_spans(
         if key in seen:
             continue
         seen.add(key)
-        page.insert_text(
+        _place_text(
+            page,
             g.origin,
             g.char,
-            fontname=g.code,
-            fontsize=g.size,
-            color=srgb_to_rgb(g.color),
-            rotate=g.rotation if g.rotation in (90, 180, 270) else 0,
+            TextStyle(code=g.code, size=g.size, color=g.color),
+            g.rotation if g.rotation in (90, 180, 270) else 0,
         )
 
 
@@ -3058,7 +3090,7 @@ def _split_span_selection(
     for token in re.split(r"(\s+)", span.text):
         if not token:
             continue
-        width = pymupdf.get_text_length(token, fontname=fontname, fontsize=span.size)
+        width = glyphs.width(fontname, token, span.size)
         centre = x + width / 2
         # Center-in-range for EVERY token (whitespace included) so the space
         # inside a selected phrase stays selected — the underline runs
@@ -3529,20 +3561,27 @@ def _resolve_embed_runs(
     Each run asking to reuse a document font (``style.embed_name``) is resolved
     to that font's extracted file and split at glyph-coverage boundaries:
     covered pieces get the embedded ``fontfile`` (pixel-faithful, self-consistent
-    metrics), uncovered pieces fall back to the run's base-14 ``code``. Runs with
-    no ``embed_name`` pass through untouched. Returns ``(runs, fell_back)`` —
+    metrics), uncovered pieces fall back to the run's base-14 ``code``. A font
+    the user chose is split the same way. Whatever a base-14 font cannot write
+    then gets a font file that can (:mod:`pdfcore.glyphs`). Returns ``(runs, fell_back)`` —
     ``fell_back`` True when a real (non-space) character had to substitute, so
     the UI can say some characters were not in the document's font.
     """
-    if not any(run.style.embed_name for run in runs):
-        return runs, False
+    runs = [StyledRun(glyphs.tidy(run.text), run.style) for run in runs]
     resolved_fonts: dict[tuple[str, bool, bool], tuple[str | None, pymupdf.Font | None]] = {}
     out: list[StyledRun] = []
     fell_back = False
     for run in runs:
         name = run.style.embed_name
         if not name:
-            out.append(run)
+            if run.style.fontfile is None:
+                out.append(run)
+                continue
+            for piece, covered in _coverage_segments(run.text, glyphs.font(run.style.fontfile)):
+                out.append(
+                    StyledRun(piece, run.style if covered else replace(run.style, fontfile=None))
+                )
+                fell_back = fell_back or not covered
             continue
         # The run's base-14 code carries the intended weight/slant (set
         # weight-correct by the callers), so a bold run pairs with the bold
@@ -3568,4 +3607,8 @@ def _resolve_embed_runs(
                 if piece.strip():
                     fell_back = True
             out.append(StyledRun(piece, style))
-    return out, fell_back
+    # Characters a standard font lacks (macrons, say) get a font that has them,
+    # or the whole edit is refused here, before anything has changed.
+    return [
+        StyledRun(piece, style) for run in out for piece, style in _font_pieces(run.text, run.style)
+    ], fell_back

@@ -375,6 +375,9 @@ class PdfDocument:
         Saving over the currently-open file is refused: PyMuPDF cannot rewrite a
         file it has open. The UI's Save-in-place (M12) does a temp-write +
         ``os.replace`` instead.
+
+        Reopen the document before editing it further, as the UI does: this
+        renumbers its objects, and text added afterwards comes out garbled.
         """
         dest = Path(path)
         if self._source is not None and _same_path(dest, self._source):
@@ -511,17 +514,15 @@ class PdfDocument:
             raise ValueError(
                 "Cannot sign over the currently-open file; save the signed copy to a new path."
             )
-        # Never flatten the OPEN document when it is encrypted: writing it out
-        # unprotected garbles the text strings in its later protected saves and
-        # snapshots. Flatten a throwaway copy instead.
-        if self.is_protected:
-            copy = pages.unlocked_copy(self._doc, self._password)
-            try:
-                data = copy.tobytes(garbage=4, deflate=True)
-            finally:
-                copy.close()
-        else:
-            data = self._doc.tobytes(garbage=4, deflate=True)
+        # Never flatten the OPEN document. It renumbers the document's objects,
+        # so text typed afterwards came out garbled (PyMuPDF keeps font notes by
+        # number); and if the document is encrypted, writing it out unprotected
+        # garbles its later protected saves and snapshots.
+        copy = pages.unlocked_copy(self._doc, self._password)
+        try:
+            data = copy.tobytes(garbage=4, deflate=True)
+        finally:
+            copy.close()
         result = signing.sign_pdf_bytes(
             data,
             signer,
