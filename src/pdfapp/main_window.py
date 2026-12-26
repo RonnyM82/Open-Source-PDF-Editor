@@ -32,7 +32,6 @@ from PySide6.QtGui import (
     QUndoGroup,
 )
 from PySide6.QtWidgets import (
-    QAbstractSpinBox,
     QApplication,
     QColorDialog,
     QDialog,
@@ -774,11 +773,10 @@ class MainWindow(QMainWindow):
         toolbar.addAction(self._prev_action)
 
         # A quiet "N / total" cluster: the spinbox is a plain centred number
-        # field (no up/down buttons — the chevrons and PgUp/PgDn step pages;
+        # field (theme.py hides its up/down buttons — the chevrons and PgUp/PgDn step pages;
         # type a number + Enter to jump). Styled via theme.py's addendum.
         self._page_spin = QSpinBox(self)
         self._page_spin.setObjectName("page_spin")
-        self._page_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self._page_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._page_spin.setToolTip("Current page — type a number and press Enter to jump")
         self._page_spin.setMinimum(1)
